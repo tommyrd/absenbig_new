@@ -464,10 +464,9 @@ export function EmployeeAbsensiPage({
             poseInvalidStreakRef.current = 0;
             poseEvalRef.current = result;
             setPoseEval(result);
-            if (poseValidStreakRef.current >= 2) {
-              poseLockedRef.current = true;
-              setPoseLocked(true);
-            }
+            // Lock immediately on first valid frame so employees can capture effortlessly
+            poseLockedRef.current = true;
+            setPoseLocked(true);
           } else {
             poseValidStreakRef.current = 0;
             poseInvalidStreakRef.current += 1;
@@ -476,8 +475,8 @@ export function EmployeeAbsensiPage({
               result.status === 'multiple_faces' ||
               result.status === 'too_dark' ||
               result.status === 'unclear';
-            // Require 2 consecutive soft-misalignment frames before unlocking to prevent boundary flicker
-            if (!poseLockedRef.current || hardFailure || poseInvalidStreakRef.current >= 2) {
+            // Give 3 consecutive frames of grace for minor position shifts while already locked
+            if (!poseLockedRef.current || hardFailure || poseInvalidStreakRef.current >= 3) {
               poseEvalRef.current = result;
               setPoseEval(result);
               poseLockedRef.current = false;
@@ -2015,7 +2014,7 @@ export function EmployeeAbsensiPage({
                                 )}
                               </div>
 
-                              {/* Ergonomic Face Oval & Open Shoulder Guide (Front) or Viewfinder Frame (Rear) */}
+                              {/* Clean Spacious Face Oval Frame (No Cramped Body Silhouette) */}
                               {isSelfie ? (
                                 <>
                                   <svg
@@ -2034,122 +2033,68 @@ export function EmployeeAbsensiPage({
                                           fill="white"
                                         />
                                         {cameraOrientation === 'portrait' ? (
-                                          <ellipse cx="150" cy="178" rx="76" ry="96" fill="black" />
+                                          <ellipse cx="150" cy="182" rx="86" ry="110" fill="black" />
                                         ) : (
-                                          <ellipse cx="200" cy="132" rx="66" ry="82" fill="black" />
+                                          <ellipse cx="200" cy="138" rx="74" ry="90" fill="black" />
                                         )}
                                       </mask>
                                       <filter id="selfie-guide-shadow" x="-10%" y="-10%" width="120%" height="120%">
-                                        <feDropShadow dx="0" dy="1" stdDeviation="2.5" floodColor="rgba(0,0,0,0.55)" />
+                                        <feDropShadow dx="0" dy="1" stdDeviation="2" floodColor="rgba(0,0,0,0.45)" />
                                       </filter>
                                     </defs>
 
-                                    {/* Soft Dark Scrim Outside Face Oval */}
+                                    {/* Subtle Soft Scrim Outside Face Oval */}
                                     <rect
                                       x="0"
                                       y="0"
                                       width={cameraOrientation === 'portrait' ? 300 : 400}
                                       height={cameraOrientation === 'portrait' ? 400 : 300}
-                                      fill="rgba(15, 23, 42, 0.36)"
+                                      fill="rgba(15, 23, 42, 0.24)"
                                       mask="url(#selfie-oval-cutout)"
                                     />
 
                                     {cameraOrientation === 'portrait' ? (
                                       <>
-                                        {/* Main Generous Face Oval Outline (matches BlazeFace validation zone 1:1) */}
+                                        {/* Clean Spacious Face Oval Outline */}
                                         <ellipse
                                           cx="150"
-                                          cy="178"
-                                          rx="76"
-                                          ry="96"
+                                          cy="182"
+                                          rx="86"
+                                          ry="110"
                                           fill="none"
                                           stroke={guideStrokeColor}
                                           strokeWidth={poseLocked ? '3.2' : '2.6'}
                                           filter="url(#selfie-guide-shadow)"
                                         />
-                                        {/* Subtle Inner Face Alignment Ring */}
-                                        <ellipse
-                                          cx="150"
-                                          cy="178"
-                                          rx="66"
-                                          ry="85"
-                                          fill="none"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="1.2"
-                                          strokeDasharray="5 6"
-                                        />
-                                        {/* Eye-Level Horizontal Reference Ticks */}
-                                        <path
-                                          d="M 52 170 H 64 M 236 170 H 248"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="1.8"
-                                          strokeLinecap="round"
-                                        />
-                                        {/* Open Gentle Shoulder Reference Arcs (well below chin, never pinching face) */}
-                                        <path
-                                          d="M 28 394 C 38 338 66 308 104 294 M 272 394 C 262 338 234 308 196 294"
-                                          fill="none"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="2"
-                                          strokeLinecap="round"
-                                          strokeDasharray="6 6"
-                                        />
                                         {/* Corner Framing Brackets */}
                                         <path
-                                          d="M 32 82 V 56 H 58 M 242 56 H 268 V 82"
+                                          d="M 32 82 V 56 H 58 M 242 56 H 268 V 82 M 32 282 V 308 H 58 M 242 308 H 268 V 282"
                                           fill="none"
-                                          stroke={guideStrokeColor}
-                                          strokeWidth="2.5"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="2.2"
                                           strokeLinecap="round"
                                           strokeLinejoin="round"
                                         />
                                       </>
                                     ) : (
                                       <>
-                                        {/* Main Generous Face Oval Outline (Landscape) */}
+                                        {/* Clean Spacious Face Oval Outline (Landscape) */}
                                         <ellipse
                                           cx="200"
-                                          cy="132"
-                                          rx="66"
-                                          ry="82"
+                                          cy="138"
+                                          rx="74"
+                                          ry="90"
                                           fill="none"
                                           stroke={guideStrokeColor}
                                           strokeWidth={poseLocked ? '3.2' : '2.6'}
                                           filter="url(#selfie-guide-shadow)"
                                         />
-                                        {/* Subtle Inner Face Alignment Ring */}
-                                        <ellipse
-                                          cx="200"
-                                          cy="132"
-                                          rx="57"
-                                          ry="72"
-                                          fill="none"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="1.2"
-                                          strokeDasharray="5 6"
-                                        />
-                                        {/* Eye-Level Horizontal Reference Ticks */}
-                                        <path
-                                          d="M 114 126 H 125 M 275 126 H 286"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="1.8"
-                                          strokeLinecap="round"
-                                        />
-                                        {/* Open Gentle Shoulder Reference Arcs */}
-                                        <path
-                                          d="M 90 296 C 102 254 128 234 162 226 M 310 296 C 298 254 272 234 238 226"
-                                          fill="none"
-                                          stroke={guideAccentColor}
-                                          strokeWidth="2"
-                                          strokeLinecap="round"
-                                          strokeDasharray="6 6"
-                                        />
                                         {/* Corner Framing Brackets */}
                                         <path
-                                          d="M 96 62 V 38 H 120 M 280 38 H 304 V 62"
+                                          d="M 96 62 V 38 H 120 M 280 38 H 304 V 62 M 96 214 V 238 H 120 M 280 238 H 304 V 214"
                                           fill="none"
-                                          stroke={guideStrokeColor}
-                                          strokeWidth="2.5"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="2.2"
                                           strokeLinecap="round"
                                           strokeLinejoin="round"
                                         />

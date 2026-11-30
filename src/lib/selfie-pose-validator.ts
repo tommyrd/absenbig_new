@@ -46,7 +46,7 @@ async function createMediaPipeDetector(
       delegate: 'CPU',
     },
     runningMode: 'VIDEO',
-    minDetectionConfidence: 0.55,
+    minDetectionConfidence: 0.5,
     minSuppressionThreshold: 0.3,
   });
 }
@@ -150,11 +150,11 @@ function evaluateBoundingBoxAndKeypoints(
   }
 
   const score = detection.categories?.[0]?.score ?? 0;
-  if (score > 0 && score < 0.62) {
+  if (score > 0 && score < 0.52) {
     return {
       valid: false,
       status: 'unclear',
-      message: 'Wajah kurang jelas. Pastikan wajah tidak tertutup dan pencahayaan cukup.',
+      message: 'Wajah kurang jelas. Pastikan wajah tidak tertutup.',
       detectorMode: 'mediapipe',
     };
   }
@@ -163,9 +163,9 @@ function evaluateBoundingBoxAndKeypoints(
   const faceW = bbox.width / videoWidth;
   const faceH = bbox.height / videoHeight;
 
-  // 1. Check face is not clipped at frame borders
-  const borderPadX = Math.max(4, videoWidth * 0.02);
-  const borderPadY = Math.max(4, videoHeight * 0.02);
+  // 1. Only reject when face is genuinely cut off at the frame edge
+  const borderPadX = 2;
+  const borderPadY = 2;
   if (
     bbox.originX < borderPadX ||
     bbox.originY < borderPadY ||
@@ -180,20 +180,17 @@ function evaluateBoundingBoxAndKeypoints(
     };
   }
 
-  // 2. Distance / size check calibrated 1:1 to the ergonomic face oval guide
-  //    Portrait oval: cx=0.50, cy=0.445, rx=0.253 (w=0.507), ry=0.240 (h=0.480)
-  //    Landscape oval: cx=0.50, cy=0.440, rx=0.165 (w=0.330), ry=0.273 (h=0.547)
-  //    Note: BlazeFace bbox spans eyebrows-to-chin (~75-80% of full head height)
-  const minW = isPortrait ? 0.22 : 0.14;
-  const maxW = isPortrait ? 0.62 : 0.46;
-  const minH = isPortrait ? 0.16 : 0.20;
-  const maxH = isPortrait ? 0.48 : 0.58;
+  // 2. Comfortable distance range (only blocks way-too-far or lens-touching close-ups)
+  const minW = isPortrait ? 0.17 : 0.12;
+  const maxW = isPortrait ? 0.74 : 0.6;
+  const minH = isPortrait ? 0.13 : 0.16;
+  const maxH = isPortrait ? 0.64 : 0.7;
 
   if (faceW < minW || faceH < minH) {
     return {
       valid: false,
       status: 'too_far',
-      message: 'Wajah terlalu jauh. Dekatkan wajah agar mengisi bingkai oval.',
+      message: 'Wajah terlalu jauh. Dekatkan sedikit ke dalam bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -201,26 +198,25 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'too_close',
-      message: 'Wajah terlalu dekat. Jauhkan sedikit agar seluruh wajah masuk bingkai oval.',
+      message: 'Wajah terlalu dekat. Jauhkan sedikit agar wajah terlihat utuh.',
       detectorMode: 'mediapipe',
     };
   }
 
-  // 3. Position alignment inside the ergonomic face oval
-  //    BlazeFace bbox center sits ~3-4% lower than full crown-to-chin head center.
+  // 3. Generous natural position inside the face oval
   const rawCx = (bbox.originX + bbox.width / 2) / videoWidth;
   const displayCx = options.mirrored ? 1 - rawCx : rawCx;
   const cy = (bbox.originY + bbox.height / 2) / videoHeight;
 
-  const targetCy = isPortrait ? 0.47 : 0.46;
-  const tolX = isPortrait ? 0.13 : 0.12;
-  const tolY = isPortrait ? 0.13 : 0.14;
+  const targetCy = 0.46;
+  const tolX = 0.19;
+  const tolY = 0.19;
 
   if (displayCx < 0.5 - tolX) {
     return {
       valid: false,
       status: 'off_center',
-      message: 'Geser wajah sedikit ke kanan agar tepat di tengah bingkai.',
+      message: 'Geser wajah ke kanan agar masuk bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -228,7 +224,7 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Geser wajah sedikit ke kiri agar tepat di tengah bingkai.',
+      message: 'Geser wajah ke kiri agar masuk bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -236,7 +232,7 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Turunkan posisi wajah sedikit agar masuk ke dalam bingkai.',
+      message: 'Turunkan sedikit posisi wajah agar masuk bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -244,13 +240,13 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Naikkan posisi wajah sedikit agar masuk ke dalam bingkai.',
+      message: 'Naikkan sedikit posisi wajah agar masuk bingkai.',
       detectorMode: 'mediapipe',
     };
   }
 
-  // 4. Pose orientation check using BlazeFace 6 keypoints:
-  //    [0]=rightEye, [1]=leftEye, [2]=noseTip, [3]=mouthCenter, [4]=rightEar, [5]=leftEar
+  // 4. Anti-asal-pose check: blocks tilted/lying down or turned-away profile poses,
+  //    while allowing natural relaxed angles and glancing at the phone shutter button.
   const keypoints = detection.keypoints;
   if (keypoints && keypoints.length >= 4) {
     const eye0 = keypoints[0];
@@ -262,50 +258,50 @@ function evaluateBoundingBoxAndKeypoints(
       const eyeDxPx = Math.abs(eye1.x - eye0.x) * videoWidth;
       const eyeDyPx = Math.abs(eye1.y - eye0.y) * videoHeight;
 
-      // Head roll (tilt) must be <= 16 degrees
+      // Reject clearly tilted / lying-sideways head (> 25 degrees)
       const rollDeg = (Math.atan2(eyeDyPx, Math.max(1, eyeDxPx)) * 180) / Math.PI;
-      if (rollDeg > 16) {
+      if (rollDeg > 25) {
         return {
           valid: false,
           status: 'tilted',
-          message: 'Kepala terlalu miring. Tegakkan kepala lurus menghadap kamera.',
+          message: 'Kepala terlalu miring. Tegakkan wajah menghadap kamera.',
           detectorMode: 'mediapipe',
         };
       }
 
-      // Head yaw (turning left/right) — nose must stay centered between the eyes
+      // Reject side-profile poses where nose leaves the eye span
       const minEyeX = Math.min(eye0.x, eye1.x);
       const maxEyeX = Math.max(eye0.x, eye1.x);
       const eyeSpanX = maxEyeX - minEyeX;
       if (eyeSpanX > 0.01) {
         const noseRatio = (nose.x - minEyeX) / eyeSpanX;
-        if (noseRatio < 0.24 || noseRatio > 0.76) {
+        if (noseRatio < 0.16 || noseRatio > 0.84) {
           return {
             valid: false,
             status: 'not_frontal',
-            message: 'Hadapkan wajah lurus ke depan kamera (jangan menoleh ke samping).',
+            message: 'Hadapkan wajah ke kamera (jangan menoleh ke samping).',
             detectorMode: 'mediapipe',
           };
         }
       }
 
-      // Head pitch (looking way up or way down) — nose must sit cleanly between eyes and mouth
+      // Reject extreme looking straight down/up while allowing natural downward glance at screen
       const eyeMidY = (eye0.y + eye1.y) / 2;
       const eyeToMouthY = mouth.y - eyeMidY;
-      if (eyeToMouthY <= 0.01 || nose.y <= eyeMidY || nose.y >= mouth.y) {
+      if (eyeToMouthY <= 0.008 || nose.y <= eyeMidY || nose.y >= mouth.y) {
         return {
           valid: false,
           status: 'not_frontal',
-          message: 'Posisikan wajah menghadap lurus ke kamera (jangan menunduk/mendongak).',
+          message: 'Hadapkan wajah ke depan kamera.',
           detectorMode: 'mediapipe',
         };
       }
       const nosePitchRatio = (nose.y - eyeMidY) / eyeToMouthY;
-      if (nosePitchRatio < 0.2 || nosePitchRatio > 0.84) {
+      if (nosePitchRatio < 0.12 || nosePitchRatio > 0.92) {
         return {
           valid: false,
           status: 'not_frontal',
-          message: 'Posisikan pandangan lurus sejajar kamera.',
+          message: 'Posisikan wajah menghadap kamera.',
           detectorMode: 'mediapipe',
         };
       }
@@ -315,7 +311,7 @@ function evaluateBoundingBoxAndKeypoints(
   return {
     valid: true,
     status: 'valid',
-    message: 'Posisi wajah sesuai bingkai · Siap ambil foto',
+    message: 'Wajah terdeteksi · Siap ambil foto',
     detectorMode: 'mediapipe',
   };
 }
@@ -335,13 +331,13 @@ export async function evaluateSelfiePose(
     };
   }
 
-  // Always check lighting / covered camera first
+  // Only block pitch-black / covered lens (allow dim indoor/night-shift rooms)
   const lighting = measureFrameLightingAndCenterContrast(video);
-  if (lighting.meanLuma < 26 || lighting.centerLuma < 28) {
+  if (lighting.meanLuma < 15 || lighting.centerLuma < 17) {
     return {
       valid: false,
       status: 'too_dark',
-      message: 'Cahaya terlalu gelap atau kamera tertutup. Pindah ke area lebih terang.',
+      message: 'Kamera tertutup atau terlalu gelap. Pastikan wajah terlihat.',
       detectorMode: mediaPipeDetectorInstance ? 'mediapipe' : 'fallback',
     };
   }
