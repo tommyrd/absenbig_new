@@ -129,6 +129,8 @@ export function UserAvatar({
         alt={`Foto profil ${name}`}
         title={previewable ? `Klik untuk lihat foto profil ${name}` : undefined}
         referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
         onError={() => setFailed(true)}
         onClick={previewable ? handleOpenPreview : undefined}
         onKeyDown={previewable ? handleKeyDown : undefined}

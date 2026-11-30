@@ -13,6 +13,7 @@ import {
   User,
 } from 'lucide-react';
 import { apiFetch, setStoredToken } from '../lib/api';
+import { optimizeImageFileToDataUrl } from '../lib/image-optimize';
 import { useTheme, type ThemeMode } from '../lib/theme';
 import type { AuthUser } from '../shared/types';
 import { UserAvatar } from './UserAvatar';
@@ -53,34 +54,30 @@ export function ProfileSettingsPanel({
     setNoHp(user.no_hp || '');
   }, [user.nama_lengkap, user.email, user.no_hp]);
 
-  const handleUploadPhoto = (file: File | undefined) => {
+  const handleUploadPhoto = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
       setPhotoMsg({ type: 'err', text: 'Ukuran foto profil maksimal 10 MB.' });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result !== 'string') return;
-      setSavingPhoto(true);
-      setPhotoMsg(null);
-      try {
-        const res = await apiFetch<{ user: AuthUser }>('/api/v1/profile/photo', {
-          method: 'PUT',
-          body: JSON.stringify({ fotoBase64: reader.result }),
-        });
-        onUserUpdated(res.user);
-        setPhotoMsg({ type: 'ok', text: 'Foto profil berhasil diperbarui.' });
-      } catch (err) {
-        setPhotoMsg({
-          type: 'err',
-          text: err instanceof Error ? err.message : 'Gagal mengunggah foto profil.',
-        });
-      } finally {
-        setSavingPhoto(false);
-      }
-    };
-    reader.readAsDataURL(file);
+    setSavingPhoto(true);
+    setPhotoMsg(null);
+    try {
+      const optimized = await optimizeImageFileToDataUrl(file, { maxDimension: 480, quality: 0.82 });
+      const res = await apiFetch<{ user: AuthUser }>('/api/v1/profile/photo', {
+        method: 'PUT',
+        body: JSON.stringify({ fotoBase64: optimized }),
+      });
+      onUserUpdated(res.user);
+      setPhotoMsg({ type: 'ok', text: 'Foto profil berhasil diperbarui.' });
+    } catch (err) {
+      setPhotoMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengunggah foto profil.',
+      });
+    } finally {
+      setSavingPhoto(false);
+    }
   };
 
   const handleRemovePhoto = async () => {

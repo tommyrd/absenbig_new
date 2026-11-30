@@ -151,6 +151,7 @@ export function AttendanceFeedView({
   const [liveConnected, setLiveConnected] = useState(false);
   const [lightboxPost, setLightboxPost] = useState<AttendanceFeedPost | null>(null);
   const [failedPhotoIds, setFailedPhotoIds] = useState<Record<number, boolean>>({});
+  const [loadedPhotoIds, setLoadedPhotoIds] = useState<Record<number, boolean>>({});
   const [sharingPostId, setSharingPostId] = useState<number | null>(null);
   const [sharePreview, setSharePreview] = useState<SharePreviewState | null>(null);
   const [shareActionBusy, setShareActionBusy] = useState(false);
@@ -789,8 +790,9 @@ export function AttendanceFeedView({
             </div>
           ) : (
             <div className="space-y-5">
-              {filteredPosts.map((post) => {
+              {filteredPosts.map((post, postIdx) => {
                 const photoBroken = failedPhotoIds[post.id];
+                const photoLoaded = loadedPhotoIds[post.id];
                 const dateLabel = formatDateLabel(post.tanggal, feed?.tanggal);
                 const shortLocation = getShortLocationLine(post);
                 const mapsUrl =
@@ -865,16 +867,36 @@ export function AttendanceFeedView({
                       aria-label={`Lihat bukti foto absensi ${post.namaLengkap}, ${post.namaSesi}`}
                     >
                       {post.hasFoto && !photoBroken ? (
-                        <img
-                          src={getAuthorizedPhotoUrl(post.id)}
-                          alt={`Bukti absensi ${post.namaLengkap} - ${post.namaSesi}`}
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setFailedPhotoIds((prev) => ({ ...prev, [post.id]: true }))
-                          }
-                          className="w-full max-h-[520px] object-contain mx-auto transition-transform duration-300 group-hover:scale-[1.01]"
-                          loading="lazy"
-                        />
+                        <div className="relative w-full min-h-[260px] flex items-center justify-center bg-slate-950">
+                          {!photoLoaded && (
+                            <div
+                              className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/90 animate-pulse text-slate-400"
+                              aria-hidden="true"
+                            >
+                              <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
+                              <span className="text-[11px] font-medium">Memuat foto absensi...</span>
+                            </div>
+                          )}
+                          <img
+                            src={getAuthorizedPhotoUrl(post.id)}
+                            alt={`Bukti absensi ${post.namaLengkap} - ${post.namaSesi}`}
+                            referrerPolicy="no-referrer"
+                            decoding="async"
+                            loading={postIdx < 2 ? 'eager' : 'lazy'}
+                            fetchPriority={postIdx === 0 ? 'high' : 'auto'}
+                            onLoad={() =>
+                              setLoadedPhotoIds((prev) =>
+                                prev[post.id] ? prev : { ...prev, [post.id]: true }
+                              )
+                            }
+                            onError={() =>
+                              setFailedPhotoIds((prev) => ({ ...prev, [post.id]: true }))
+                            }
+                            className={`w-full max-h-[520px] object-contain mx-auto transition-all duration-300 group-hover:scale-[1.01] ${
+                              photoLoaded ? 'opacity-100' : 'opacity-0'
+                            }`}
+                          />
+                        </div>
                       ) : (
                         <div className="w-full aspect-[4/3] flex flex-col items-center justify-center bg-slate-100 dark:bg-slate-900 text-slate-400 p-6 text-center">
                           <Camera className="w-8 h-8 mb-2 opacity-60" />

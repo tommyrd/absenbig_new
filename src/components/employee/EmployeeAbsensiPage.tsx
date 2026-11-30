@@ -18,6 +18,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch, getAuthorizedPhotoUrl } from '../../lib/api';
+import { captureResizedVideoFrame } from '../../lib/image-optimize';
+import {
+  evaluateSelfiePose,
+  initSelfieFaceDetector,
+  type SelfiePoseEvaluation,
+} from '../../lib/selfie-pose-validator';
 import type {
   AuthUser,
   Karyawan,
@@ -226,6 +232,16 @@ export function EmployeeAbsensiPage({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+  const [poseEval, setPoseEval] = useState<SelfiePoseEvaluation>({
+    valid: false,
+    status: 'loading',
+    message: 'Menyiapkan pendeteksi posisi wajah...',
+    detectorMode: 'mediapipe',
+  });
+  const [poseLocked, setPoseLocked] = useState(false);
+  const poseValidStreakRef = useRef(0);
+  const poseLockedRef = useRef(false);
+  const poseEvalRef = useRef<SelfiePoseEvaluation>(poseEval);
 
   // Activity & Submission State
   const [tipeAktivitas, setTipeAktivitas] = useState<'AKTIVITAS' | 'STANDBY'>('AKTIVITAS');
@@ -331,6 +347,17 @@ export function EmployeeAbsensiPage({
     setCameraReady(false);
     setCameraLoading(false);
     setCameraActive(false);
+    poseValidStreakRef.current = 0;
+    poseLockedRef.current = false;
+    setPoseLocked(false);
+    const resetPose: SelfiePoseEvaluation = {
+      valid: false,
+      status: 'loading',
+      message: 'Menyiapkan pendeteksi posisi wajah...',
+      detectorMode: 'mediapipe',
+    };
+    poseEvalRef.current = resetPose;
+    setPoseEval(resetPose);
   }, []);
 
   useEffect(() => {
@@ -384,6 +411,83 @@ export function EmployeeAbsensiPage({
   useEffect(() => {
     return () => stopCamera();
   }, [stopCamera]);
+
+  // Enforce front-camera selfie mode for Sesi 1 (Masuk Kantor)
+  useEffect(() => {
+    if (data && data.day.sessionsCompleted === 0 && facingMode !== 'user') {
+      activeFacingRef.current = 'user';
+      setFacingMode('user');
+    }
+  }, [data, facingMode]);
+
+  // Real-time face-in-frame & frontal pose validation loop while front camera is active
+  useEffect(() => {
+    if (!cameraActive || !cameraReady || facingMode !== 'user') {
+      poseValidStreakRef.current = 0;
+      poseLockedRef.current = false;
+      setPoseLocked(false);
+      return;
+    }
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const loadingState: SelfiePoseEvaluation = {
+      valid: false,
+      status: 'loading',
+      message: 'Menyiapkan pendeteksi posisi wajah...',
+      detectorMode: 'mediapipe',
+    };
+    poseEvalRef.current = loadingState;
+    setPoseEval(loadingState);
+
+    const runLoop = async () => {
+      await initSelfieFaceDetector();
+      if (cancelled) return;
+
+      const tick = async () => {
+        if (cancelled) return;
+        const video = videoRef.current;
+        if (video && video.videoWidth > 0 && video.videoHeight > 0 && !video.paused) {
+          const liveOrientation: 'portrait' | 'landscape' =
+            video.videoHeight > video.videoWidth ? 'portrait' : 'landscape';
+          const result = await evaluateSelfiePose(video, {
+            mirrored: activeFacingRef.current === 'user',
+            orientation: liveOrientation,
+          });
+          if (cancelled) return;
+
+          poseEvalRef.current = result;
+          setPoseEval(result);
+
+          if (result.valid) {
+            poseValidStreakRef.current += 1;
+            if (poseValidStreakRef.current >= 2) {
+              poseLockedRef.current = true;
+              setPoseLocked(true);
+            }
+          } else {
+            poseValidStreakRef.current = 0;
+            poseLockedRef.current = false;
+            setPoseLocked(false);
+          }
+        }
+        if (!cancelled) {
+          timerId = window.setTimeout(() => {
+            void tick();
+          }, 220);
+        }
+      };
+
+      void tick();
+    };
+
+    void runLoop();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [cameraActive, cameraReady, facingMode]);
 
   useEffect(() => {
     if (!data) return;
@@ -549,13 +653,16 @@ export function EmployeeAbsensiPage({
       return;
     }
 
+    const effectiveFacing: 'user' | 'environment' =
+      next.urutan === 1 ? 'user' : requestedFacing;
+
     setCameraLoading(true);
     setCameraReady(false);
     try {
       const isPortraitViewport =
         typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
       const videoConstraints: MediaTrackConstraints & { resizeMode?: ConstrainDOMString } = {
-        facingMode: { ideal: requestedFacing },
+        facingMode: { ideal: effectiveFacing },
         width: { ideal: 1280 },
         height: { ideal: 960 },
         resizeMode: { ideal: 'none' },
@@ -573,10 +680,10 @@ export function EmployeeAbsensiPage({
       const videoTrack = stream.getVideoTracks()[0];
       const trackSettings = videoTrack?.getSettings();
       const actualFacing = trackSettings?.facingMode;
-      if (isExplicitSwitch && actualFacing && actualFacing !== requestedFacing) {
+      if (isExplicitSwitch && actualFacing && actualFacing !== effectiveFacing) {
         stream.getTracks().forEach((track) => track.stop());
         setCameraError(
-          requestedFacing === 'environment'
+          effectiveFacing === 'environment'
             ? 'Kamera belakang tidak tersedia di perangkat ini. Gunakan kamera depan.'
             : 'Kamera depan tidak tersedia di perangkat ini. Gunakan kamera belakang.'
         );
@@ -610,9 +717,11 @@ export function EmployeeAbsensiPage({
       }
 
       const resolvedFacing: 'user' | 'environment' =
-        actualFacing === 'environment' || actualFacing === 'user'
-          ? actualFacing
-          : requestedFacing;
+        next.urutan === 1
+          ? 'user'
+          : actualFacing === 'environment' || actualFacing === 'user'
+            ? actualFacing
+            : effectiveFacing;
       streamRef.current = stream;
       activeFacingRef.current = resolvedFacing;
       setFacingMode(resolvedFacing);
@@ -637,6 +746,10 @@ export function EmployeeAbsensiPage({
   };
 
   const toggleFacingMode = () => {
+    if (data && data.day.sessionsCompleted === 0) {
+      setCameraError('Sesi 1 (Masuk Kantor) wajib menggunakan kamera depan sesuai bingkai wajah.');
+      return;
+    }
     const nextMode = facingMode === 'user' ? 'environment' : 'user';
     setCameraError(null);
     if (cameraActive) {
@@ -660,29 +773,23 @@ export function EmployeeAbsensiPage({
       return;
     }
 
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        setCameraError('Gagal memproses gambar. Silakan buka kamera kembali.');
-        return;
-      }
-      // Mirror horizontally for front camera (Android & iPhone) so saved photo
-      // matches the mirrored live preview, without stamping text watermark on photo.
-      const shouldMirror = activeFacingRef.current === 'user';
-      if (shouldMirror) {
-        ctx.save();
-        ctx.translate(canvas.width, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        ctx.restore();
-      } else {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      }
+    const shouldMirror = activeFacingRef.current === 'user';
+    if (shouldMirror && !poseLockedRef.current) {
+      setCameraError(
+        poseEvalRef.current.message ||
+          'Posisikan wajah lurus di dalam bingkai panduan hingga indikator berwarna hijau.'
+      );
+      return;
+    }
 
-      const capturedPhoto = canvas.toDataURL('image/jpeg', 0.88);
+    try {
+      // Resize to max 960px longest side (~75-130 KB JPEG) for fast hosted Beranda loading,
+      // mirroring horizontally for front camera (Android & iPhone) without burned-in text watermark.
+      const capturedPhoto = captureResizedVideoFrame(video, {
+        mirror: shouldMirror,
+        maxDimension: 960,
+        quality: 0.78,
+      });
       if (!capturedPhoto.startsWith('data:image/jpeg;base64,')) {
         setCameraError('Hasil foto tidak valid. Silakan ambil foto ulang.');
         return;
@@ -697,10 +804,12 @@ export function EmployeeAbsensiPage({
   };
 
   const retakePhoto = (requestedFacing: 'user' | 'environment' = facingMode) => {
+    const enforcedFacing: 'user' | 'environment' =
+      data && data.day.sessionsCompleted === 0 ? 'user' : requestedFacing;
     setPhotoDataUrl(null);
     setCameraError(null);
     setSubmitMsg(null);
-    void startCamera(requestedFacing);
+    void startCamera(enforcedFacing);
   };
 
   const handleSubmitSession = async () => {
@@ -1757,7 +1866,9 @@ export function EmployeeAbsensiPage({
                           Ambil Foto Kamera {photoRequired ? '(Wajib)' : '(Opsional)'}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Langsung dari kamera perangkat Anda
+                          {nextSesi.urutan === 1
+                            ? 'Wajib selfie kamera depan dengan posisi wajah lurus sesuai bingkai panduan'
+                            : 'Kamera depan wajib sesuai bingkai wajah; kamera belakang untuk dokumentasi lapangan'}
                         </p>
                       </div>
                     </div>
@@ -1771,224 +1882,333 @@ export function EmployeeAbsensiPage({
                             className="w-full max-h-[420px] object-contain"
                           />
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className={nextSesi.urutan === 1 ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
                           <button
                             type="button"
                             disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading || submitting}
-                            onClick={() => retakePhoto(facingMode)}
+                            onClick={() => retakePhoto(nextSesi.urutan === 1 ? 'user' : facingMode)}
                             className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                           >
                             <Camera className="w-3.5 h-3.5" />
                             Ambil Ulang
                           </button>
-                          <button
-                            type="button"
-                            disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading || submitting}
-                            onClick={() => retakePhoto(facingMode === 'user' ? 'environment' : 'user')}
-                            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                          >
-                            <SwitchCamera className="w-3.5 h-3.5" />
-                            Kamera {facingMode === 'user' ? 'Belakang' : 'Depan'}
-                          </button>
+                          {nextSesi.urutan !== 1 && (
+                            <button
+                              type="button"
+                              disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading || submitting}
+                              onClick={() => retakePhoto(facingMode === 'user' ? 'environment' : 'user')}
+                              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                            >
+                              <SwitchCamera className="w-3.5 h-3.5" />
+                              Kamera {facingMode === 'user' ? 'Belakang' : 'Depan'}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ) : cameraActive && nextSessionStarted && canCheckInByLocation ? (
-                      <div className="space-y-2.5">
-                        {cameraError && (
-                          <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                            {cameraError}
-                          </p>
-                        )}
-                        <div
-                          className={`relative rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-black mx-auto flex items-center justify-center ${
-                            cameraOrientation === 'portrait'
-                              ? 'aspect-[3/4] max-w-[320px] w-full'
-                              : 'aspect-[4/3] max-h-80 w-full'
-                          }`}
-                        >
-                          <video
-                            ref={videoRef}
-                            autoPlay
-                            playsInline
-                            muted
-                            className={`w-full h-full object-contain ${
-                              facingMode === 'user'
-                                ? '[-webkit-transform:scaleX(-1)] [transform:scaleX(-1)]'
-                                : ''
-                            }`}
-                          />
-                          {/* Camera Mode Indicator */}
-                          <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-slate-950/65 text-white text-[10px] font-semibold tracking-wide backdrop-blur-xs border border-white/15">
-                            {facingMode === 'user'
-                              ? 'Kamera Depan · Mode Selfie'
-                              : 'Kamera Belakang · Bidik Aktivitas'}
-                          </div>
+                      (() => {
+                        const isSelfie = facingMode === 'user';
+                        const isPoseAlert =
+                          poseEval.status === 'no_face' ||
+                          poseEval.status === 'multiple_faces' ||
+                          poseEval.status === 'too_dark' ||
+                          poseEval.status === 'unclear';
+                        const guideStrokeColor = poseLocked
+                          ? 'rgba(52, 211, 153, 0.96)'
+                          : poseEval.status === 'loading'
+                            ? 'rgba(255, 255, 255, 0.85)'
+                            : isPoseAlert
+                              ? 'rgba(251, 113, 133, 0.95)'
+                              : 'rgba(251, 191, 36, 0.95)';
+                        const guideAccentColor = poseLocked
+                          ? 'rgba(110, 231, 183, 0.72)'
+                          : poseEval.status === 'loading'
+                            ? 'rgba(255, 255, 255, 0.36)'
+                            : isPoseAlert
+                              ? 'rgba(253, 164, 175, 0.65)'
+                              : 'rgba(253, 224, 71, 0.65)';
+                        const captureBlockedByPose = isSelfie && !poseLocked;
 
-                          {/* Refined Selfie Silhouette Guide (Front) or Viewfinder Frame (Rear) */}
-                          {facingMode === 'user' ? (
-                            <>
-                              <svg
-                                viewBox={cameraOrientation === 'portrait' ? '0 0 300 400' : '0 0 400 300'}
-                                preserveAspectRatio="xMidYMid slice"
-                                className="pointer-events-none absolute inset-0 w-full h-full"
-                                aria-hidden="true"
-                              >
-                                <defs>
-                                  <mask id="selfie-silhouette-cutout">
+                        return (
+                          <div className="space-y-2.5">
+                            {cameraError && (
+                              <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                                {cameraError}
+                              </p>
+                            )}
+                            <div
+                              className={`relative rounded-xl overflow-hidden border bg-black mx-auto flex items-center justify-center transition-colors ${
+                                isSelfie && poseLocked
+                                  ? 'border-emerald-400 ring-2 ring-emerald-400/40'
+                                  : isSelfie && poseEval.status !== 'loading'
+                                    ? isPoseAlert
+                                      ? 'border-rose-400/90'
+                                      : 'border-amber-400/90'
+                                    : 'border-slate-300 dark:border-slate-700'
+                              } ${
+                                cameraOrientation === 'portrait'
+                                  ? 'aspect-[3/4] max-w-[320px] w-full'
+                                  : 'aspect-[4/3] max-h-80 w-full'
+                              }`}
+                            >
+                              <video
+                                ref={videoRef}
+                                autoPlay
+                                playsInline
+                                muted
+                                className={`w-full h-full object-contain ${
+                                  isSelfie
+                                    ? '[-webkit-transform:scaleX(-1)] [transform:scaleX(-1)]'
+                                    : ''
+                                }`}
+                              />
+                              {/* Camera Mode Indicator & Live Pose Badge */}
+                              <div className="pointer-events-none absolute top-2.5 inset-x-2.5 z-10 flex items-center justify-between gap-2">
+                                <div className="px-2.5 py-1 rounded-full bg-slate-950/65 text-white text-[10px] font-semibold tracking-wide backdrop-blur-xs border border-white/15">
+                                  {isSelfie
+                                    ? 'Kamera Depan · Mode Selfie'
+                                    : 'Kamera Belakang · Bidik Aktivitas'}
+                                </div>
+                                {isSelfie && (
+                                  <div
+                                    className={`px-2 py-1 rounded-full text-[10px] font-bold tracking-wide backdrop-blur-xs border inline-flex items-center gap-1 ${
+                                      poseLocked
+                                        ? 'bg-emerald-950/80 text-emerald-200 border-emerald-400/50'
+                                        : poseEval.status === 'loading'
+                                          ? 'bg-slate-950/70 text-slate-200 border-white/15'
+                                          : isPoseAlert
+                                            ? 'bg-rose-950/80 text-rose-200 border-rose-400/50'
+                                            : 'bg-amber-950/80 text-amber-200 border-amber-400/50'
+                                    }`}
+                                  >
+                                    {poseLocked ? (
+                                      <>
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                        Sesuai
+                                      </>
+                                    ) : poseEval.status === 'loading' ? (
+                                      <>
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                        Deteksi
+                                      </>
+                                    ) : (
+                                      <>
+                                        <AlertTriangle className="w-3 h-3" />
+                                        Sesuaikan
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Refined Selfie Silhouette Guide (Front) or Viewfinder Frame (Rear) */}
+                              {isSelfie ? (
+                                <>
+                                  <svg
+                                    viewBox={cameraOrientation === 'portrait' ? '0 0 300 400' : '0 0 400 300'}
+                                    preserveAspectRatio="xMidYMid slice"
+                                    className="pointer-events-none absolute inset-0 w-full h-full"
+                                    aria-hidden="true"
+                                  >
+                                    <defs>
+                                      <mask id="selfie-silhouette-cutout">
+                                        <rect
+                                          x="0"
+                                          y="0"
+                                          width={cameraOrientation === 'portrait' ? 300 : 400}
+                                          height={cameraOrientation === 'portrait' ? 400 : 300}
+                                          fill="white"
+                                        />
+                                        <path
+                                          d={
+                                            cameraOrientation === 'portrait'
+                                              ? 'M 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 242 178 249 C 228 264 264 304 274 378 L 276 400 L 24 400 L 26 378 C 36 304 72 264 122 249 C 132 242 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 Z'
+                                              : 'M 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 270 205 304 236 314 288 L 316 300 L 84 300 L 86 288 C 96 236 130 205 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 Z'
+                                          }
+                                          fill="black"
+                                        />
+                                      </mask>
+                                      <filter id="selfie-guide-shadow" x="-10%" y="-10%" width="120%" height="120%">
+                                        <feDropShadow dx="0" dy="1" stdDeviation="2.5" floodColor="rgba(0,0,0,0.55)" />
+                                      </filter>
+                                    </defs>
+
+                                    {/* Soft Dark Scrim Outside Silhouette */}
                                     <rect
                                       x="0"
                                       y="0"
                                       width={cameraOrientation === 'portrait' ? 300 : 400}
                                       height={cameraOrientation === 'portrait' ? 400 : 300}
-                                      fill="white"
+                                      fill="rgba(15, 23, 42, 0.38)"
+                                      mask="url(#selfie-silhouette-cutout)"
                                     />
+
+                                    {/* Dynamic Color-Coded Anatomical Head-and-Shoulders Guide Outline */}
                                     <path
                                       d={
                                         cameraOrientation === 'portrait'
-                                          ? 'M 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 242 178 249 C 228 264 264 304 274 378 L 276 400 L 24 400 L 26 378 C 36 304 72 264 122 249 C 132 242 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 Z'
-                                          : 'M 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 270 205 304 236 314 288 L 316 300 L 84 300 L 86 288 C 96 236 130 205 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 Z'
+                                          ? 'M 26 398 L 28 378 C 38 306 73 266 122 250 C 132 243 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 243 178 250 C 227 266 262 306 272 378 L 274 398'
+                                          : 'M 86 298 L 88 288 C 98 238 131 206 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 269 206 302 238 312 288 L 314 298'
                                       }
-                                      fill="black"
-                                    />
-                                  </mask>
-                                  <filter id="selfie-guide-shadow" x="-10%" y="-10%" width="120%" height="120%">
-                                    <feDropShadow dx="0" dy="1" stdDeviation="2.5" floodColor="rgba(0,0,0,0.55)" />
-                                  </filter>
-                                </defs>
-
-                                {/* Soft Dark Scrim Outside Silhouette */}
-                                <rect
-                                  x="0"
-                                  y="0"
-                                  width={cameraOrientation === 'portrait' ? 300 : 400}
-                                  height={cameraOrientation === 'portrait' ? 400 : 300}
-                                  fill="rgba(15, 23, 42, 0.36)"
-                                  mask="url(#selfie-silhouette-cutout)"
-                                />
-
-                                {/* Crisp Anatomical Head-and-Shoulders Guide Outline */}
-                                <path
-                                  d={
-                                    cameraOrientation === 'portrait'
-                                      ? 'M 26 398 L 28 378 C 38 306 73 266 122 250 C 132 243 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 243 178 250 C 227 266 262 306 272 378 L 274 398'
-                                      : 'M 86 298 L 88 288 C 98 238 131 206 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 269 206 302 238 312 288 L 314 298'
-                                  }
-                                  fill="none"
-                                  stroke="rgba(255, 255, 255, 0.88)"
-                                  strokeWidth="2.4"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  filter="url(#selfie-guide-shadow)"
-                                />
-
-                                {/* Subtle Inner Dashed Face Contour Accent & Corner Framing Brackets */}
-                                {cameraOrientation === 'portrait' ? (
-                                  <>
-                                    <path
-                                      d="M 150 84 C 181 84 197 109 195 144 C 193 175 175 204 150 204 C 125 204 107 175 105 144 C 103 109 119 84 150 84 Z"
                                       fill="none"
-                                      stroke="rgba(255, 255, 255, 0.34)"
-                                      strokeWidth="1.25"
-                                      strokeDasharray="5 5"
-                                    />
-                                    <path
-                                      d="M 68 142 H 80 M 220 142 H 232"
-                                      stroke="rgba(255, 255, 255, 0.45)"
-                                      strokeWidth="1.6"
-                                      strokeLinecap="round"
-                                    />
-                                    <path
-                                      d="M 30 78 V 52 H 56 M 244 52 H 270 V 78"
-                                      fill="none"
-                                      stroke="rgba(255, 255, 255, 0.65)"
-                                      strokeWidth="2.4"
+                                      stroke={guideStrokeColor}
+                                      strokeWidth={poseLocked ? '3' : '2.5'}
                                       strokeLinecap="round"
                                       strokeLinejoin="round"
+                                      filter="url(#selfie-guide-shadow)"
                                     />
-                                  </>
-                                ) : (
-                                  <>
-                                    <path
-                                      d="M 200 53 C 228 53 242 75 240 104 C 238 131 222 155 200 155 C 178 155 162 131 160 104 C 158 75 172 53 200 53 Z"
-                                      fill="none"
-                                      stroke="rgba(255, 255, 255, 0.34)"
-                                      strokeWidth="1.25"
-                                      strokeDasharray="5 5"
-                                    />
-                                    <path
-                                      d="M 128 102 H 139 M 261 102 H 272"
-                                      stroke="rgba(255, 255, 255, 0.45)"
-                                      strokeWidth="1.6"
-                                      strokeLinecap="round"
-                                    />
-                                    <path
-                                      d="M 96 56 V 32 H 120 M 280 32 H 304 V 56"
-                                      fill="none"
-                                      stroke="rgba(255, 255, 255, 0.65)"
-                                      strokeWidth="2.4"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                    />
-                                  </>
-                                )}
-                              </svg>
-                              <div className="pointer-events-none absolute bottom-2.5 inset-x-3 z-10 flex justify-center">
-                                <span className="px-3 py-1 rounded-full bg-slate-950/65 text-white/95 text-[10px] font-medium tracking-wide backdrop-blur-xs border border-white/15 text-center">
-                                  Posisikan wajah &amp; bahu di dalam panduan
-                                </span>
-                              </div>
-                            </>
-                          ) : (
-                            <svg
-                              viewBox="0 0 400 300"
-                              preserveAspectRatio="xMidYMid meet"
-                              className="pointer-events-none absolute inset-0 w-full h-full"
-                              aria-hidden="true"
+
+                                    {/* Subtle Inner Dashed Face Contour Accent & Corner Framing Brackets */}
+                                    {cameraOrientation === 'portrait' ? (
+                                      <>
+                                        <path
+                                          d="M 150 84 C 181 84 197 109 195 144 C 193 175 175 204 150 204 C 125 204 107 175 105 144 C 103 109 119 84 150 84 Z"
+                                          fill="none"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="1.35"
+                                          strokeDasharray="5 5"
+                                        />
+                                        <path
+                                          d="M 68 142 H 80 M 220 142 H 232"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="1.7"
+                                          strokeLinecap="round"
+                                        />
+                                        <path
+                                          d="M 30 78 V 52 H 56 M 244 52 H 270 V 78"
+                                          fill="none"
+                                          stroke={guideStrokeColor}
+                                          strokeWidth="2.5"
+                                          strokeLinecap="round"
+                                          strokeLinejoin="round"
+                                        />
+                                      </>
+                                    ) : (
+                                      <>
+                                        <path
+                                          d="M 200 53 C 228 53 242 75 240 104 C 238 131 222 155 200 155 C 178 155 162 131 160 104 C 158 75 172 53 200 53 Z"
+                                          fill="none"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="1.35"
+                                          strokeDasharray="5 5"
+                                        />
+                                        <path
+                                          d="M 128 102 H 139 M 261 102 H 272"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="1.7"
+                                          strokeLinecap="round"
+                                        />
+                                        <path
+                                          d="M 96 56 V 32 H 120 M 280 32 H 304 V 56"
+                                          fill="none"
+                                          stroke={guideStrokeColor}
+                                          strokeWidth="2.5"
+                                          strokeLinecap="round"
+                                          strokeLinejoin="round"
+                                        />
+                                      </>
+                                    )}
+                                  </svg>
+                                  <div className="pointer-events-none absolute bottom-2.5 inset-x-3 z-10 flex justify-center">
+                                    <span
+                                      className={`px-3 py-1.5 rounded-full text-[11px] font-semibold tracking-wide backdrop-blur-xs border text-center inline-flex items-center gap-1.5 shadow-sm ${
+                                        poseLocked
+                                          ? 'bg-emerald-950/85 text-emerald-100 border-emerald-400/50'
+                                          : poseEval.status === 'loading'
+                                            ? 'bg-slate-950/75 text-white/95 border-white/15'
+                                            : isPoseAlert
+                                              ? 'bg-rose-950/85 text-rose-100 border-rose-400/50'
+                                              : 'bg-amber-950/85 text-amber-100 border-amber-400/50'
+                                      }`}
+                                    >
+                                      {poseLocked ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                      ) : poseEval.status === 'loading' ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                      ) : (
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                      )}
+                                      <span>{poseEval.message}</span>
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <svg
+                                  viewBox="0 0 400 300"
+                                  preserveAspectRatio="xMidYMid meet"
+                                  className="pointer-events-none absolute inset-0 w-full h-full"
+                                  aria-hidden="true"
+                                >
+                                  <path
+                                    d="M36 68 V36 H68 M332 36 H364 V68 M36 232 V264 H68 M332 264 H364 V232"
+                                    fill="none"
+                                    stroke="rgba(255,255,255,0.78)"
+                                    strokeWidth="3"
+                                    strokeLinecap="round"
+                                  />
+                                  <circle
+                                    cx="200"
+                                    cy="150"
+                                    r="4"
+                                    fill="rgba(255,255,255,0.55)"
+                                  />
+                                </svg>
+                              )}
+                            </div>
+                            <div
+                              className={
+                                nextSesi.urutan === 1
+                                  ? 'grid grid-cols-[minmax(0,1fr)_auto] gap-2'
+                                  : 'grid grid-cols-[minmax(0,1fr)_auto_auto] gap-2'
+                              }
                             >
-                              <path
-                                d="M36 68 V36 H68 M332 36 H364 V68 M36 232 V264 H68 M332 264 H364 V232"
-                                fill="none"
-                                stroke="rgba(255,255,255,0.78)"
-                                strokeWidth="3"
-                                strokeLinecap="round"
-                              />
-                              <circle
-                                cx="200"
-                                cy="150"
-                                r="4"
-                                fill="rgba(255,255,255,0.55)"
-                              />
-                            </svg>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-2">
-                          <button
-                            type="button"
-                            disabled={!cameraReady || cameraLoading}
-                            onClick={captureFromVideo}
-                            className="min-h-[44px] px-4 bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-1.5 disabled:opacity-55"
-                          >
-                            <Camera className="w-4 h-4" />
-                            {cameraReady ? 'Ambil Foto' : 'Menyiapkan...'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={cameraLoading}
-                            onClick={toggleFacingMode}
-                            className="min-h-[44px] px-3 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
-                          >
-                            <SwitchCamera className="w-4 h-4" />
-                            <span className="hidden sm:inline">{facingMode === 'user' ? 'Belakang' : 'Depan'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={stopCamera}
-                            className="min-h-[44px] px-3 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            Batal
-                          </button>
-                        </div>
-                      </div>
+                              <button
+                                type="button"
+                                disabled={!cameraReady || cameraLoading || captureBlockedByPose}
+                                onClick={captureFromVideo}
+                                className={`min-h-[44px] px-4 text-white text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                                  isSelfie && poseLocked
+                                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                                    : 'bg-brand-600 hover:bg-brand-700'
+                                }`}
+                              >
+                                {captureBlockedByPose && poseEval.status === 'loading' ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : captureBlockedByPose ? (
+                                  <Lock className="w-4 h-4" />
+                                ) : (
+                                  <Camera className="w-4 h-4" />
+                                )}
+                                {!cameraReady
+                                  ? 'Menyiapkan...'
+                                  : captureBlockedByPose
+                                    ? poseEval.status === 'loading'
+                                      ? 'Memuat Deteksi...'
+                                      : 'Sesuaikan Wajah'
+                                    : 'Ambil Foto'}
+                              </button>
+                              {nextSesi.urutan !== 1 && (
+                                <button
+                                  type="button"
+                                  disabled={cameraLoading}
+                                  onClick={toggleFacingMode}
+                                  className="min-h-[44px] px-3 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                                >
+                                  <SwitchCamera className="w-4 h-4" />
+                                  <span className="hidden sm:inline">{isSelfie ? 'Belakang' : 'Depan'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={stopCamera}
+                                className="min-h-[44px] px-3 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()
                     ) : (
                       <div className="space-y-2">
                         {cameraError && (
@@ -2000,7 +2220,7 @@ export function EmployeeAbsensiPage({
                           <button
                             type="button"
                             disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading}
-                            onClick={() => void startCamera(facingMode)}
+                            onClick={() => void startCamera(nextSesi.urutan === 1 ? 'user' : facingMode)}
                             className="flex-1 min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 dark:bg-brand-600 dark:hover:bg-brand-500 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                           >
                             <Camera className="w-4 h-4" />
@@ -2010,17 +2230,21 @@ export function EmployeeAbsensiPage({
                                 ? 'Selesaikan Langkah 1 (Lokasi)'
                                 : !nextSessionStarted
                                   ? 'Menunggu Sesi Dibuka'
-                                  : `Buka Kamera (${facingMode === 'user' ? 'Depan' : 'Belakang'})`}
+                                  : nextSesi.urutan === 1
+                                    ? 'Buka Kamera Selfie (Wajib Sesuai Bingkai)'
+                                    : `Buka Kamera (${facingMode === 'user' ? 'Depan' : 'Belakang'})`}
                           </button>
-                          <button
-                            type="button"
-                            disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading}
-                            onClick={toggleFacingMode}
-                            className="min-h-[44px] px-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
-                          >
-                            <SwitchCamera className="w-4 h-4" />
-                            {facingMode === 'user' ? 'Belakang' : 'Depan'}
-                          </button>
+                          {nextSesi.urutan !== 1 && (
+                            <button
+                              type="button"
+                              disabled={!nextSessionStarted || !canCheckInByLocation || cameraLoading}
+                              onClick={toggleFacingMode}
+                              className="min-h-[44px] px-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <SwitchCamera className="w-4 h-4" />
+                              {facingMode === 'user' ? 'Belakang' : 'Depan'}
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}

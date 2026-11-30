@@ -2045,10 +2045,19 @@ export function registerApiRoutes(app: Express) {
         : ext === '.webp'
         ? 'image/webp'
         : 'image/jpeg';
+    const stat = fs.statSync(fullPath);
+    const etag = `W/"photo-${row.id}-${stat.size}-${Math.floor(stat.mtimeMs)}"`;
     res.setHeader('Content-Type', mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
-    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+    res.setHeader('ETag', etag);
+    res.setHeader('Last-Modified', stat.mtime.toUTCString());
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader('Content-Length', String(stat.size));
     fs.createReadStream(fullPath).pipe(res);
   });
 
@@ -5988,19 +5997,40 @@ export function registerApiRoutes(app: Express) {
               : ext === '.webp'
               ? 'image/webp'
               : 'image/jpeg';
+          const stat = fs.statSync(fullPath);
+          const etag = `W/"avk-${karyawanId}-${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+          const hasVersionQuery = typeof req.query.v === 'string' && req.query.v.trim().length > 0;
           res.setHeader('Content-Type', mime);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
-          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader(
+            'Cache-Control',
+            hasVersionQuery ? 'private, max-age=86400' : 'private, max-age=300, must-revalidate'
+          );
+          res.setHeader('ETag', etag);
+          res.setHeader('Last-Modified', stat.mtime.toUTCString());
+          if (req.headers['if-none-match'] === etag) {
+            res.status(304).end();
+            return;
+          }
+          res.setHeader('Content-Length', String(stat.size));
           fs.createReadStream(fullPath).pipe(res);
           return;
         }
       }
 
+      const defaultSvgBuf = Buffer.from(buildDefaultAvatarSvg(row.nama_lengkap, row.role || 'KARYAWAN'), 'utf8');
+      const defaultEtag = `W/"avk-def-${karyawanId}-${defaultSvgBuf.length}"`;
       res.setHeader('Content-Type', 'image/svg+xml');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.send(Buffer.from(buildDefaultAvatarSvg(row.nama_lengkap, row.role || 'KARYAWAN'), 'utf8'));
+      res.setHeader('Cache-Control', 'private, max-age=300, must-revalidate');
+      res.setHeader('ETag', defaultEtag);
+      if (req.headers['if-none-match'] === defaultEtag) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader('Content-Length', String(defaultSvgBuf.length));
+      res.send(defaultSvgBuf);
     }
   );
 
@@ -6040,19 +6070,40 @@ export function registerApiRoutes(app: Express) {
               : ext === '.webp'
               ? 'image/webp'
               : 'image/jpeg';
+          const stat = fs.statSync(fullPath);
+          const etag = `W/"avu-${userId}-${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+          const hasVersionQuery = typeof req.query.v === 'string' && req.query.v.trim().length > 0;
           res.setHeader('Content-Type', mime);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
-          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader(
+            'Cache-Control',
+            hasVersionQuery ? 'private, max-age=86400' : 'private, max-age=300, must-revalidate'
+          );
+          res.setHeader('ETag', etag);
+          res.setHeader('Last-Modified', stat.mtime.toUTCString());
+          if (req.headers['if-none-match'] === etag) {
+            res.status(304).end();
+            return;
+          }
+          res.setHeader('Content-Length', String(stat.size));
           fs.createReadStream(fullPath).pipe(res);
           return;
         }
       }
 
+      const defaultSvgBuf = Buffer.from(buildDefaultAvatarSvg(row.nama_lengkap, row.role), 'utf8');
+      const defaultEtag = `W/"avu-def-${userId}-${defaultSvgBuf.length}"`;
       res.setHeader('Content-Type', 'image/svg+xml');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.send(Buffer.from(buildDefaultAvatarSvg(row.nama_lengkap, row.role), 'utf8'));
+      res.setHeader('Cache-Control', 'private, max-age=300, must-revalidate');
+      res.setHeader('ETag', defaultEtag);
+      if (req.headers['if-none-match'] === defaultEtag) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader('Content-Length', String(defaultSvgBuf.length));
+      res.send(defaultSvgBuf);
     }
   );
 

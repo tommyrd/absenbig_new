@@ -14,6 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { apiFetch, loginApi } from '../lib/api';
+import { optimizeImageFileToDataUrl } from '../lib/image-optimize';
 import { resetViewportScroll, useResetScroll } from '../lib/scroll';
 import { useServerClock } from '../lib/server-clock-client';
 import type { AuthUser, BidangKerja, Kantor, SystemSettings } from '../shared/types';
@@ -95,21 +96,20 @@ export function LoginView({ settings, onSuccess }: LoginViewProps) {
     }
   };
 
-  const handleRegPhotoFile = (file: File | undefined) => {
+  const handleRegPhotoFile = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
       setRegError('Ukuran foto profil maksimal 10 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setRegFotoBase64(reader.result);
-        setRegPhotoMissing(false);
-        setRegError(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimized = await optimizeImageFileToDataUrl(file, { maxDimension: 480, quality: 0.82 });
+      setRegFotoBase64(optimized);
+      setRegPhotoMissing(false);
+      setRegError(null);
+    } catch {
+      setRegError('Gagal memproses foto profil. Coba pilih gambar lain.');
+    }
   };
 
   const appName = settings?.nama_aplikasi || 'Absensi BIGNET';

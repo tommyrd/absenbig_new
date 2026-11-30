@@ -27,6 +27,7 @@ import {
   exportEmployeeDirectoryPng,
   printEmployeeDirectoryPdf,
 } from '../../lib/employee-directory-export';
+import { optimizeImageFileToDataUrl } from '../../lib/image-optimize';
 import { getServerWibDateString } from '../../lib/server-clock-client';
 import type {
   AuthUser,
@@ -511,24 +512,23 @@ export function SuperadminAccountsTab({
     setAccountModal(true);
   };
 
-  const handleAccountPhotoFile = (file: File | undefined) => {
+  const handleAccountPhotoFile = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
       setModalErr('Ukuran foto profil maksimal 10 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAccountForm((prev) => ({
-          ...prev,
-          fotoBase64: reader.result as string,
-          removePhoto: false,
-        }));
-        setModalErr(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimized = await optimizeImageFileToDataUrl(file, { maxDimension: 480, quality: 0.82 });
+      setAccountForm((prev) => ({
+        ...prev,
+        fotoBase64: optimized,
+        removePhoto: false,
+      }));
+      setModalErr(null);
+    } catch {
+      setModalErr('Gagal memproses foto profil. Coba pilih gambar lain.');
+    }
   };
 
   const submitAccount = async (e: FormEvent) => {

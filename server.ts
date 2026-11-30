@@ -125,7 +125,10 @@ async function startServer() {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             return;
           }
-          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          if (
+            filePath.includes(`${path.sep}assets${path.sep}`) ||
+            filePath.includes(`${path.sep}mediapipe${path.sep}`)
+          ) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
