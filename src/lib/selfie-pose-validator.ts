@@ -150,7 +150,7 @@ function evaluateBoundingBoxAndKeypoints(
   }
 
   const score = detection.categories?.[0]?.score ?? 0;
-  if (score > 0 && score < 0.6) {
+  if (score > 0 && score < 0.62) {
     return {
       valid: false,
       status: 'unclear',
@@ -164,8 +164,8 @@ function evaluateBoundingBoxAndKeypoints(
   const faceH = bbox.height / videoHeight;
 
   // 1. Check face is not clipped at frame borders
-  const borderPadX = Math.max(4, videoWidth * 0.015);
-  const borderPadY = Math.max(4, videoHeight * 0.015);
+  const borderPadX = Math.max(4, videoWidth * 0.02);
+  const borderPadY = Math.max(4, videoHeight * 0.02);
   if (
     bbox.originX < borderPadX ||
     bbox.originY < borderPadY ||
@@ -175,22 +175,25 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Sebagian wajah terpotong pinggir layar. Posisikan wajah utuh di tengah panduan.',
+      message: 'Sebagian wajah terpotong pinggir layar. Posisikan wajah utuh di dalam bingkai.',
       detectorMode: 'mediapipe',
     };
   }
 
-  // 2. Distance / size check matching our anatomical silhouette guide
-  const minW = isPortrait ? 0.22 : 0.15;
-  const maxW = isPortrait ? 0.58 : 0.45;
-  const minH = isPortrait ? 0.17 : 0.22;
-  const maxH = isPortrait ? 0.48 : 0.56;
+  // 2. Distance / size check calibrated 1:1 to the ergonomic face oval guide
+  //    Portrait oval: cx=0.50, cy=0.445, rx=0.253 (w=0.507), ry=0.240 (h=0.480)
+  //    Landscape oval: cx=0.50, cy=0.440, rx=0.165 (w=0.330), ry=0.273 (h=0.547)
+  //    Note: BlazeFace bbox spans eyebrows-to-chin (~75-80% of full head height)
+  const minW = isPortrait ? 0.22 : 0.14;
+  const maxW = isPortrait ? 0.62 : 0.46;
+  const minH = isPortrait ? 0.16 : 0.20;
+  const maxH = isPortrait ? 0.48 : 0.58;
 
   if (faceW < minW || faceH < minH) {
     return {
       valid: false,
       status: 'too_far',
-      message: 'Wajah terlalu jauh. Dekatkan wajah agar mengisi panduan kepala.',
+      message: 'Wajah terlalu jauh. Dekatkan wajah agar mengisi bingkai oval.',
       detectorMode: 'mediapipe',
     };
   }
@@ -198,25 +201,26 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'too_close',
-      message: 'Wajah terlalu dekat. Jauhkan sedikit agar wajah & bahu masuk panduan.',
+      message: 'Wajah terlalu dekat. Jauhkan sedikit agar seluruh wajah masuk bingkai oval.',
       detectorMode: 'mediapipe',
     };
   }
 
-  // 3. Position alignment inside the silhouette head contour
+  // 3. Position alignment inside the ergonomic face oval
+  //    BlazeFace bbox center sits ~3-4% lower than full crown-to-chin head center.
   const rawCx = (bbox.originX + bbox.width / 2) / videoWidth;
   const displayCx = options.mirrored ? 1 - rawCx : rawCx;
   const cy = (bbox.originY + bbox.height / 2) / videoHeight;
 
-  const targetCy = isPortrait ? 0.37 : 0.36;
-  const tolX = isPortrait ? 0.12 : 0.11;
-  const tolY = isPortrait ? 0.13 : 0.13;
+  const targetCy = isPortrait ? 0.47 : 0.46;
+  const tolX = isPortrait ? 0.13 : 0.12;
+  const tolY = isPortrait ? 0.13 : 0.14;
 
   if (displayCx < 0.5 - tolX) {
     return {
       valid: false,
       status: 'off_center',
-      message: 'Geser wajah sedikit ke kanan agar tepat di tengah panduan.',
+      message: 'Geser wajah sedikit ke kanan agar tepat di tengah bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -224,7 +228,7 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Geser wajah sedikit ke kiri agar tepat di tengah panduan.',
+      message: 'Geser wajah sedikit ke kiri agar tepat di tengah bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -232,7 +236,7 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Turunkan posisi wajah sedikit agar masuk ke dalam panduan.',
+      message: 'Turunkan posisi wajah sedikit agar masuk ke dalam bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -240,7 +244,7 @@ function evaluateBoundingBoxAndKeypoints(
     return {
       valid: false,
       status: 'off_center',
-      message: 'Naikkan posisi wajah sedikit agar masuk ke dalam panduan.',
+      message: 'Naikkan posisi wajah sedikit agar masuk ke dalam bingkai.',
       detectorMode: 'mediapipe',
     };
   }
@@ -258,9 +262,9 @@ function evaluateBoundingBoxAndKeypoints(
       const eyeDxPx = Math.abs(eye1.x - eye0.x) * videoWidth;
       const eyeDyPx = Math.abs(eye1.y - eye0.y) * videoHeight;
 
-      // Head roll (tilt) must be <= 17 degrees
+      // Head roll (tilt) must be <= 16 degrees
       const rollDeg = (Math.atan2(eyeDyPx, Math.max(1, eyeDxPx)) * 180) / Math.PI;
-      if (rollDeg > 17) {
+      if (rollDeg > 16) {
         return {
           valid: false,
           status: 'tilted',
@@ -297,7 +301,7 @@ function evaluateBoundingBoxAndKeypoints(
         };
       }
       const nosePitchRatio = (nose.y - eyeMidY) / eyeToMouthY;
-      if (nosePitchRatio < 0.22 || nosePitchRatio > 0.82) {
+      if (nosePitchRatio < 0.2 || nosePitchRatio > 0.84) {
         return {
           valid: false,
           status: 'not_frontal',
@@ -311,7 +315,7 @@ function evaluateBoundingBoxAndKeypoints(
   return {
     valid: true,
     status: 'valid',
-    message: 'Posisi wajah & pose sesuai panduan · Siap ambil foto',
+    message: 'Posisi wajah sesuai bingkai · Siap ambil foto',
     detectorMode: 'mediapipe',
   };
 }

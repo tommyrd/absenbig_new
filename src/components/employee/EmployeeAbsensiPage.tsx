@@ -240,6 +240,7 @@ export function EmployeeAbsensiPage({
   });
   const [poseLocked, setPoseLocked] = useState(false);
   const poseValidStreakRef = useRef(0);
+  const poseInvalidStreakRef = useRef(0);
   const poseLockedRef = useRef(false);
   const poseEvalRef = useRef<SelfiePoseEvaluation>(poseEval);
 
@@ -348,6 +349,7 @@ export function EmployeeAbsensiPage({
     setCameraLoading(false);
     setCameraActive(false);
     poseValidStreakRef.current = 0;
+    poseInvalidStreakRef.current = 0;
     poseLockedRef.current = false;
     setPoseLocked(false);
     const resetPose: SelfiePoseEvaluation = {
@@ -424,6 +426,7 @@ export function EmployeeAbsensiPage({
   useEffect(() => {
     if (!cameraActive || !cameraReady || facingMode !== 'user') {
       poseValidStreakRef.current = 0;
+      poseInvalidStreakRef.current = 0;
       poseLockedRef.current = false;
       setPoseLocked(false);
       return;
@@ -456,19 +459,30 @@ export function EmployeeAbsensiPage({
           });
           if (cancelled) return;
 
-          poseEvalRef.current = result;
-          setPoseEval(result);
-
           if (result.valid) {
             poseValidStreakRef.current += 1;
+            poseInvalidStreakRef.current = 0;
+            poseEvalRef.current = result;
+            setPoseEval(result);
             if (poseValidStreakRef.current >= 2) {
               poseLockedRef.current = true;
               setPoseLocked(true);
             }
           } else {
             poseValidStreakRef.current = 0;
-            poseLockedRef.current = false;
-            setPoseLocked(false);
+            poseInvalidStreakRef.current += 1;
+            const hardFailure =
+              result.status === 'no_face' ||
+              result.status === 'multiple_faces' ||
+              result.status === 'too_dark' ||
+              result.status === 'unclear';
+            // Require 2 consecutive soft-misalignment frames before unlocking to prevent boundary flicker
+            if (!poseLockedRef.current || hardFailure || poseInvalidStreakRef.current >= 2) {
+              poseEvalRef.current = result;
+              setPoseEval(result);
+              poseLockedRef.current = false;
+              setPoseLocked(false);
+            }
           }
         }
         if (!cancelled) {
@@ -2001,17 +2015,17 @@ export function EmployeeAbsensiPage({
                                 )}
                               </div>
 
-                              {/* Refined Selfie Silhouette Guide (Front) or Viewfinder Frame (Rear) */}
+                              {/* Ergonomic Face Oval & Open Shoulder Guide (Front) or Viewfinder Frame (Rear) */}
                               {isSelfie ? (
                                 <>
                                   <svg
                                     viewBox={cameraOrientation === 'portrait' ? '0 0 300 400' : '0 0 400 300'}
-                                    preserveAspectRatio="xMidYMid slice"
+                                    preserveAspectRatio="xMidYMid meet"
                                     className="pointer-events-none absolute inset-0 w-full h-full"
                                     aria-hidden="true"
                                   >
                                     <defs>
-                                      <mask id="selfie-silhouette-cutout">
+                                      <mask id="selfie-oval-cutout">
                                         <rect
                                           x="0"
                                           y="0"
@@ -2019,63 +2033,70 @@ export function EmployeeAbsensiPage({
                                           height={cameraOrientation === 'portrait' ? 400 : 300}
                                           fill="white"
                                         />
-                                        <path
-                                          d={
-                                            cameraOrientation === 'portrait'
-                                              ? 'M 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 242 178 249 C 228 264 264 304 274 378 L 276 400 L 24 400 L 26 378 C 36 304 72 264 122 249 C 132 242 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 Z'
-                                              : 'M 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 270 205 304 236 314 288 L 316 300 L 84 300 L 86 288 C 96 236 130 205 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 Z'
-                                          }
-                                          fill="black"
-                                        />
+                                        {cameraOrientation === 'portrait' ? (
+                                          <ellipse cx="150" cy="178" rx="76" ry="96" fill="black" />
+                                        ) : (
+                                          <ellipse cx="200" cy="132" rx="66" ry="82" fill="black" />
+                                        )}
                                       </mask>
                                       <filter id="selfie-guide-shadow" x="-10%" y="-10%" width="120%" height="120%">
                                         <feDropShadow dx="0" dy="1" stdDeviation="2.5" floodColor="rgba(0,0,0,0.55)" />
                                       </filter>
                                     </defs>
 
-                                    {/* Soft Dark Scrim Outside Silhouette */}
+                                    {/* Soft Dark Scrim Outside Face Oval */}
                                     <rect
                                       x="0"
                                       y="0"
                                       width={cameraOrientation === 'portrait' ? 300 : 400}
                                       height={cameraOrientation === 'portrait' ? 400 : 300}
-                                      fill="rgba(15, 23, 42, 0.38)"
-                                      mask="url(#selfie-silhouette-cutout)"
+                                      fill="rgba(15, 23, 42, 0.36)"
+                                      mask="url(#selfie-oval-cutout)"
                                     />
 
-                                    {/* Dynamic Color-Coded Anatomical Head-and-Shoulders Guide Outline */}
-                                    <path
-                                      d={
-                                        cameraOrientation === 'portrait'
-                                          ? 'M 26 398 L 28 378 C 38 306 73 266 122 250 C 132 243 134 226 130 214 C 110 202 96 176 94 144 C 92 104 112 74 150 74 C 188 74 208 104 206 144 C 204 176 190 202 170 214 C 166 226 168 243 178 250 C 227 266 262 306 272 378 L 274 398'
-                                          : 'M 86 298 L 88 288 C 98 238 131 206 174 192 C 184 186 186 174 182 164 C 165 154 152 132 150 104 C 148 70 166 44 200 44 C 234 44 252 70 250 104 C 248 132 235 154 218 164 C 214 174 216 186 226 192 C 269 206 302 238 312 288 L 314 298'
-                                      }
-                                      fill="none"
-                                      stroke={guideStrokeColor}
-                                      strokeWidth={poseLocked ? '3' : '2.5'}
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      filter="url(#selfie-guide-shadow)"
-                                    />
-
-                                    {/* Subtle Inner Dashed Face Contour Accent & Corner Framing Brackets */}
                                     {cameraOrientation === 'portrait' ? (
                                       <>
-                                        <path
-                                          d="M 150 84 C 181 84 197 109 195 144 C 193 175 175 204 150 204 C 125 204 107 175 105 144 C 103 109 119 84 150 84 Z"
+                                        {/* Main Generous Face Oval Outline (matches BlazeFace validation zone 1:1) */}
+                                        <ellipse
+                                          cx="150"
+                                          cy="178"
+                                          rx="76"
+                                          ry="96"
+                                          fill="none"
+                                          stroke={guideStrokeColor}
+                                          strokeWidth={poseLocked ? '3.2' : '2.6'}
+                                          filter="url(#selfie-guide-shadow)"
+                                        />
+                                        {/* Subtle Inner Face Alignment Ring */}
+                                        <ellipse
+                                          cx="150"
+                                          cy="178"
+                                          rx="66"
+                                          ry="85"
                                           fill="none"
                                           stroke={guideAccentColor}
-                                          strokeWidth="1.35"
-                                          strokeDasharray="5 5"
+                                          strokeWidth="1.2"
+                                          strokeDasharray="5 6"
                                         />
+                                        {/* Eye-Level Horizontal Reference Ticks */}
                                         <path
-                                          d="M 68 142 H 80 M 220 142 H 232"
+                                          d="M 52 170 H 64 M 236 170 H 248"
                                           stroke={guideAccentColor}
-                                          strokeWidth="1.7"
+                                          strokeWidth="1.8"
                                           strokeLinecap="round"
                                         />
+                                        {/* Open Gentle Shoulder Reference Arcs (well below chin, never pinching face) */}
                                         <path
-                                          d="M 30 78 V 52 H 56 M 244 52 H 270 V 78"
+                                          d="M 28 394 C 38 338 66 308 104 294 M 272 394 C 262 338 234 308 196 294"
+                                          fill="none"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="2"
+                                          strokeLinecap="round"
+                                          strokeDasharray="6 6"
+                                        />
+                                        {/* Corner Framing Brackets */}
+                                        <path
+                                          d="M 32 82 V 56 H 58 M 242 56 H 268 V 82"
                                           fill="none"
                                           stroke={guideStrokeColor}
                                           strokeWidth="2.5"
@@ -2085,21 +2106,47 @@ export function EmployeeAbsensiPage({
                                       </>
                                     ) : (
                                       <>
-                                        <path
-                                          d="M 200 53 C 228 53 242 75 240 104 C 238 131 222 155 200 155 C 178 155 162 131 160 104 C 158 75 172 53 200 53 Z"
+                                        {/* Main Generous Face Oval Outline (Landscape) */}
+                                        <ellipse
+                                          cx="200"
+                                          cy="132"
+                                          rx="66"
+                                          ry="82"
+                                          fill="none"
+                                          stroke={guideStrokeColor}
+                                          strokeWidth={poseLocked ? '3.2' : '2.6'}
+                                          filter="url(#selfie-guide-shadow)"
+                                        />
+                                        {/* Subtle Inner Face Alignment Ring */}
+                                        <ellipse
+                                          cx="200"
+                                          cy="132"
+                                          rx="57"
+                                          ry="72"
                                           fill="none"
                                           stroke={guideAccentColor}
-                                          strokeWidth="1.35"
-                                          strokeDasharray="5 5"
+                                          strokeWidth="1.2"
+                                          strokeDasharray="5 6"
                                         />
+                                        {/* Eye-Level Horizontal Reference Ticks */}
                                         <path
-                                          d="M 128 102 H 139 M 261 102 H 272"
+                                          d="M 114 126 H 125 M 275 126 H 286"
                                           stroke={guideAccentColor}
-                                          strokeWidth="1.7"
+                                          strokeWidth="1.8"
                                           strokeLinecap="round"
                                         />
+                                        {/* Open Gentle Shoulder Reference Arcs */}
                                         <path
-                                          d="M 96 56 V 32 H 120 M 280 32 H 304 V 56"
+                                          d="M 90 296 C 102 254 128 234 162 226 M 310 296 C 298 254 272 234 238 226"
+                                          fill="none"
+                                          stroke={guideAccentColor}
+                                          strokeWidth="2"
+                                          strokeLinecap="round"
+                                          strokeDasharray="6 6"
+                                        />
+                                        {/* Corner Framing Brackets */}
+                                        <path
+                                          d="M 96 62 V 38 H 120 M 280 38 H 304 V 62"
                                           fill="none"
                                           stroke={guideStrokeColor}
                                           strokeWidth="2.5"
@@ -2166,10 +2213,12 @@ export function EmployeeAbsensiPage({
                                 type="button"
                                 disabled={!cameraReady || cameraLoading || captureBlockedByPose}
                                 onClick={captureFromVideo}
-                                className={`min-h-[44px] px-4 text-white text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                                className={`min-h-[44px] px-4 text-white text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors disabled:cursor-not-allowed ${
                                   isSelfie && poseLocked
                                     ? 'bg-emerald-600 hover:bg-emerald-700'
-                                    : 'bg-brand-600 hover:bg-brand-700'
+                                    : captureBlockedByPose
+                                      ? 'bg-slate-400 dark:bg-slate-700 text-white/95'
+                                      : 'bg-brand-600 hover:bg-brand-700 disabled:opacity-55'
                                 }`}
                               >
                                 {captureBlockedByPose && poseEval.status === 'loading' ? (
