@@ -1,9 +1,66 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Edit3, FileCheck2, Plus, X, XCircle } from 'lucide-react';
+import { Check, Edit3, FileCheck2, Info, Plus, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { getServerWibDateString, useServerClock } from '../../lib/server-clock-client';
 import type { HakOffPengganti, Pengajuan, RequestType } from '../../shared/types';
 import { StatusBadge } from '../StatusBadge';
+
+type SelectableRequestType = Exclude<RequestType, 'KERJA_HARI_LIBUR'>;
+
+interface RequestTypeOption {
+  value: SelectableRequestType;
+  label: string;
+  shortTag: string;
+  description: string;
+  placeholder: string;
+}
+
+const REQUEST_TYPE_OPTIONS: RequestTypeOption[] = [
+  {
+    value: 'CUTI',
+    label: 'Cuti',
+    shortTag: 'Jatah Cuti',
+    description: 'Istirahat terencana menggunakan jatah cuti resmi (1 hari atau lebih).',
+    placeholder: 'Mis. cuti tahunan untuk keperluan keluarga...',
+  },
+  {
+    value: 'OFF',
+    label: 'Off (Libur Biasa)',
+    shortTag: 'Tanpa Saldo',
+    description:
+      'Libur/off reguler di hari kerja (mis. libur shift/jadwal teknisi). Tidak memakai saldo Hak Off dan tidak dihitung hari masuk.',
+    placeholder: 'Mis. jadwal off mingguan teknisi / istirahat setelah piket...',
+  },
+  {
+    value: 'OFF_PENGGANTI',
+    label: 'Off Pengganti',
+    shortTag: 'Pakai Hak Off',
+    description:
+      'Tukar libur 1 hari menggunakan saldo Hak Off karena sebelumnya pernah masuk di hari libur/kerja khusus (tetap dihitung masuk).',
+    placeholder: 'Mis. mengambil hak off pengganti dari kerja hari Minggu...',
+  },
+  {
+    value: 'IZIN',
+    label: 'Izin',
+    shortTag: 'Keperluan',
+    description: 'Tidak masuk kerja karena urusan pribadi atau keperluan keluarga yang mendesak.',
+    placeholder: 'Mis. mengurus administrasi keluarga / keperluan mendesak...',
+  },
+  {
+    value: 'SAKIT',
+    label: 'Sakit',
+    shortTag: 'Kesehatan',
+    description: 'Tidak masuk kerja karena kondisi sakit atau masa pemulihan kesehatan.',
+    placeholder: 'Mis. demam / berobat ke klinik dan istirahat...',
+  },
+];
+
+function getRequestTypeDisplayLabel(jenis: RequestType): string {
+  if (jenis === 'KERJA_HARI_LIBUR') return 'KERJA HARI LIBUR (DARURAT)';
+  if (jenis === 'OFF') return 'OFF (LIBUR BIASA)';
+  if (jenis === 'OFF_PENGGANTI') return 'OFF PENGGANTI';
+  return jenis.replace(/_/g, ' ');
+}
 
 export function EmployeePengajuanPage() {
   const [requests, setRequests] = useState<Pengajuan[]>([]);
@@ -218,9 +275,7 @@ export function EmployeePengajuanPage() {
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {req.jenis === 'KERJA_HARI_LIBUR'
-                        ? 'KERJA HARI LIBUR (DARURAT)'
-                        : req.jenis.replace(/_/g, ' ')}
+                      {getRequestTypeDisplayLabel(req.jenis)}
                     </span>
                     <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                       ·
@@ -319,30 +374,92 @@ export function EmployeePengajuanPage() {
               )}
 
               {!editing && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Jenis Pengajuan
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Pilih Jenis Pengajuan
                   </label>
-                  <select
-                    value={jenis}
-                    onChange={(e) => {
-                      const nextJenis = e.target.value as RequestType;
-                      setJenis(nextJenis);
-                      if (nextJenis === 'OFF_PENGGANTI') {
-                        setTanggalAkhir(tanggalMulai);
-                        if (!hakOffId && availableRights[0]) {
-                          setHakOffId(String(availableRights[0].id));
-                        }
-                      }
-                    }}
-                    className="w-full min-h-[44px] sm:h-10 px-3 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  >
-                    <option value="CUTI">CUTI</option>
-                    <option value="OFF">OFF</option>
-                    <option value="OFF_PENGGANTI">OFF PENGGANTI</option>
-                    <option value="IZIN">IZIN</option>
-                    <option value="SAKIT">SAKIT</option>
-                  </select>
+                  <div className="space-y-2" role="radiogroup" aria-label="Jenis Pengajuan">
+                    {REQUEST_TYPE_OPTIONS.map((opt) => {
+                      const selected = jenis === opt.value;
+                      const isOffPengganti = opt.value === 'OFF_PENGGANTI';
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            setJenis(opt.value);
+                            if (opt.value === 'OFF_PENGGANTI') {
+                              setTanggalAkhir(tanggalMulai);
+                              if (!hakOffId && availableRights[0]) {
+                                setHakOffId(String(availableRights[0].id));
+                              }
+                            }
+                          }}
+                          className={`w-full text-left p-3 rounded-xl border transition-colors flex items-start gap-2.5 ${
+                            selected
+                              ? 'border-brand-600 bg-brand-50/60 dark:border-brand-500 dark:bg-brand-950/35 ring-1 ring-brand-600/20'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span
+                            className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                              selected
+                                ? 'border-brand-600 bg-brand-600 text-white'
+                                : 'border-slate-300 dark:border-slate-600'
+                            }`}
+                          >
+                            {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span
+                                className={`text-xs font-bold ${
+                                  selected
+                                    ? 'text-brand-800 dark:text-brand-200'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                                  isOffPengganti
+                                    ? availableRights.length > 0
+                                      ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+                                      : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+                                    : selected
+                                      ? 'bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-200'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-700/80 dark:text-slate-300'
+                                }`}
+                              >
+                                {isOffPengganti
+                                  ? `Saldo: ${availableRights.length} tersedia`
+                                  : opt.shortTag}
+                              </span>
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 mt-0.5">
+                              {opt.description}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(jenis === 'OFF' || jenis === 'OFF_PENGGANTI') && (
+                    <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/70 dark:bg-indigo-950/35 p-3 text-[11px] leading-relaxed text-indigo-900 dark:text-indigo-200 flex items-start gap-2">
+                      <Info className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold mb-0.5">Perbedaan Off vs Off Pengganti:</p>
+                        <p>
+                          <strong>Off (Libur Biasa)</strong> dipakai untuk libur reguler/jadwal shift teknisi tanpa memakai saldo hak off.{' '}
+                          <strong>Off Pengganti</strong> dipakai untuk menukar <strong>1 hari libur</strong> dari saldo Hak Off yang Anda peroleh setelah masuk kerja di hari libur/kerja khusus.
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -352,8 +469,8 @@ export function EmployeePengajuanPage() {
                     Pilih Hak Off Pengganti Tersedia
                   </label>
                   {availableRights.length === 0 ? (
-                    <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg p-2.5">
-                      Anda tidak memiliki hak Off Pengganti yang tersedia.
+                    <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg p-2.5 leading-relaxed">
+                      Anda belum memiliki saldo Hak Off Pengganti. Hak Off Pengganti otomatis bertambah jika Anda masuk di hari libur/kerja khusus dan disetujui Admin. Jika ingin mengajukan libur biasa, pilih jenis <strong>Off (Libur Biasa)</strong>.
                     </p>
                   ) : (
                     <select
@@ -417,7 +534,10 @@ export function EmployeePengajuanPage() {
                   value={alasan}
                   onChange={(e) => setAlasan(e.target.value)}
                   required
-                  placeholder="Jelaskan alasan pengajuan Anda..."
+                  placeholder={
+                    REQUEST_TYPE_OPTIONS.find((opt) => opt.value === jenis)?.placeholder ||
+                    'Jelaskan alasan pengajuan Anda...'
+                  }
                   className="w-full p-3 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                 />
               </div>
