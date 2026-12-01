@@ -889,25 +889,29 @@ export function SuperadminConsole({
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div className="bg-navy-900 text-white rounded-xl p-4 sm:p-5">
                     <p className="text-[11px] sm:text-xs text-brand-200 font-medium">
-                      TOTAL HARI MASUK
+                      TOTAL KARYAWAN
                     </p>
                     <p className="font-mono text-2xl sm:text-3xl font-bold tabular-nums mt-1">
-                      {overview.metrics.totalHariMasuk}
+                      {summaries.length}{' '}
+                      <span className="text-sm font-sans font-medium text-slate-300">orang</span>
                     </p>
                     <p className="text-[11px] text-slate-300 mt-1">
-                      Normal: {overview.metrics.totalNormalMasuk} · Override:{' '}
-                      {overview.metrics.totalOverrideMasuk}
+                      Hadir penuh (0 alpa):{' '}
+                      {summaries.filter((s) => s.tidakHadir === 0).length} orang
                     </p>
                   </div>
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
                     <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                      TOTAL TIDAK HADIR
+                      ADA CATATAN TIDAK HADIR
                     </p>
                     <p className="font-mono text-2xl sm:text-3xl font-bold text-red-700 dark:text-red-400 tabular-nums mt-1">
-                      {overview.metrics.totalTidakHadir}
+                      {summaries.filter((s) => s.tidakHadir > 0).length}{' '}
+                      <span className="text-sm font-sans font-medium text-slate-500 dark:text-slate-400">
+                        orang
+                      </span>
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      Override Tidak Masuk: {overview.metrics.totalOverrideTidakMasuk}
+                      Override Tidak Masuk: {overview.metrics.totalOverrideTidakMasuk} kasus
                     </p>
                   </div>
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">

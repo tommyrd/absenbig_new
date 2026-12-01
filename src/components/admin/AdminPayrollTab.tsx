@@ -609,38 +609,6 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
       ),
     },
     {
-      key: 'hariMasuk',
-      header: 'Hari Masuk',
-      align: 'right',
-      sortValue: (r) => r.hariMasuk,
-      render: (r) => (
-        <div className="inline-flex flex-col items-end">
-          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
-            {r.hariMasuk} hari
-          </span>
-          <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-            dari {r.rincian.hariKerja} hari kerja
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'tidakHadir',
-      header: 'Tidak Hadir',
-      align: 'right',
-      sortValue: (r) => r.tidakHadir,
-      render: (r) =>
-        r.tidakHadir > 0 ? (
-          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 font-mono text-sm font-bold text-red-700 dark:text-red-300 tabular-nums">
-            {r.tidakHadir} hari
-          </span>
-        ) : (
-          <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-            0 hari
-          </span>
-        ),
-    },
-    {
       key: 'rincian',
       header: 'Rincian Kehadiran',
       render: (r) => {
@@ -648,7 +616,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
         return (
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium tabular-nums">
-              Absen: <strong className="font-mono">{r.rincian.hadirAbsensi}</strong>
+              Hadir: <strong className="font-mono">{r.rincian.hadirAbsensi}</strong>
             </span>
             {r.rincian.liburDihitungMasuk > 0 && (
               <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-medium tabular-nums">
@@ -678,6 +646,38 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
           </div>
         );
       },
+    },
+    {
+      key: 'tidakHadir',
+      header: 'Tidak Hadir',
+      align: 'right',
+      sortValue: (r) => r.tidakHadir,
+      render: (r) =>
+        r.tidakHadir > 0 ? (
+          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 font-mono text-sm font-bold text-red-700 dark:text-red-300 tabular-nums">
+            {r.tidakHadir} hari
+          </span>
+        ) : (
+          <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+            0 hari
+          </span>
+        ),
+    },
+    {
+      key: 'hariMasuk',
+      header: 'Total Hari Masuk',
+      align: 'right',
+      sortValue: (r) => r.hariMasuk,
+      render: (r) => (
+        <div className="inline-flex flex-col items-end">
+          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+            {r.hariMasuk} hari
+          </span>
+          <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            dari {r.rincian.hariKerja} hari kerja
+          </span>
+        </div>
+      ),
     },
     {
       key: 'aksi',
@@ -1202,7 +1202,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
             }`}
           >
             <TableIcon className="w-4 h-4" />
-            Rekap Akumulasi Karyawan
+            Rekap Hari Masuk per Karyawan
           </button>
           <button
             type="button"

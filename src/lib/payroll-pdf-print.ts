@@ -99,10 +99,6 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       : `${formatShortDateId(firstEvaluatedDate)} s/d ${formatShortDateId(lastEvaluatedDate)}`;
 
   const employeeCount = summaries.length;
-  const workingDaysInPeriod = summaries.reduce(
-    (maxDays, s) => Math.max(maxDays, s.rincian.hariKerja),
-    0
-  );
 
   const isClosed = period?.status === 'CLOSED';
   const closedAtLabel = period?.ditutup_pada
@@ -391,8 +387,7 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       </p>
     </div>
     <div class="title-right mono">
-      <div><strong>${employeeCount} Karyawan</strong></div>
-      <div>${workingDaysInPeriod} Hari Kerja Tercatat</div>
+      <strong>${employeeCount} Karyawan</strong>
     </div>
   </div>
 
@@ -428,9 +423,9 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
           Tdk<br/>Hadir
           <span class="th-sub">Alpa</span>
         </th>
-        <th class="r th-total" style="width:82px; padding-right:10px;">
-          Total Hadir
-          <span class="th-sub">Per Karyawan</span>
+        <th class="r th-total" style="width:86px; padding-right:10px;">
+          Total Hari<br/>Masuk
+          <span class="th-sub">Per Orang</span>
         </th>
       </tr>
     </thead>

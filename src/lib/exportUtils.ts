@@ -90,19 +90,11 @@ export async function exportPayrollToImage(
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('ABSENSI BIGNET — REKAP TOTAL HARI MASUK PAYROLL', 32, 46);
+  ctx.fillText('ABSENSI BIGNET — REKAP HARI MASUK PER KARYAWAN', 32, 46);
 
   ctx.fillStyle = '#fad2ce';
   ctx.font = '500 14px "DM Sans", sans-serif';
-  ctx.fillText(`Periode Bulan: ${bulan}   ·   Total Karyawan: ${items.length} orang   ·   Sumber: Server BIGNET`, 32, 76);
-
-  const employeesWithAbsence = items.filter((b) => b.tidakHadir > 0).length;
-  const fullAttendance = items.length - employeesWithAbsence;
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 15px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`HADIR PENUH: ${fullAttendance}/${items.length} ORG  |  ADA TDK HADIR: ${employeesWithAbsence} ORG`, width - 32, 62);
-  ctx.textAlign = 'left';
+  ctx.fillText(`Periode Bulan: ${bulan}   ·   Jumlah Karyawan: ${items.length} orang   ·   Sumber: Server BIGNET`, 32, 76);
 
   // Table Header
   const y0 = headerH;
@@ -115,17 +107,19 @@ export async function exportPayrollToImage(
   const cols = [
     { label: 'NO', x: 38 },
     { label: 'NIK', x: 78 },
-    { label: 'NAMA KARYAWAN', x: 160 },
-    { label: 'KANTOR / BIDANG', x: 390 },
-    { label: 'HARI MASUK', x: 700 },
-    { label: 'TIDAK HADIR', x: 825 },
-    { label: 'LIBUR / OFF', x: 950 },
-    { label: 'OVERRIDE', x: 1065 },
+    { label: 'NAMA KARYAWAN', x: 158 },
+    { label: 'KANTOR / BIDANG', x: 380 },
+    { label: 'HADIR', x: 660 },
+    { label: 'LIBUR/OFF', x: 735 },
+    { label: 'OVR', x: 830 },
+    { label: 'TDK HADIR', x: 895 },
+    { label: 'TOTAL MASUK', x: 1015 },
   ];
 
   ctx.fillStyle = '#334155';
   ctx.font = 'bold 11px "DM Sans", sans-serif';
   for (const c of cols) {
+    ctx.fillStyle = c.label === 'TOTAL MASUK' ? '#047857' : '#334155';
     ctx.fillText(c.label, c.x, y0 + 25);
   }
 
@@ -134,6 +128,8 @@ export async function exportPayrollToImage(
     const y = y0 + tableHeaderH + i * rowH;
     ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#f8fafc';
     ctx.fillRect(24, y, width - 48, rowH);
+    ctx.fillStyle = '#ecfdf5';
+    ctx.fillRect(1000, y, width - 1024, rowH);
     ctx.strokeStyle = '#e2e8f0';
     ctx.beginPath();
     ctx.moveTo(24, y + rowH);
@@ -147,26 +143,27 @@ export async function exportPayrollToImage(
 
     ctx.fillStyle = '#0f172a';
     ctx.font = '600 13px "DM Sans", sans-serif';
-    ctx.fillText(s.karyawanNama.slice(0, 26), 160, y + 23);
+    ctx.fillText(s.karyawanNama.slice(0, 25), 158, y + 23);
 
     ctx.fillStyle = '#475569';
     ctx.font = '12px "DM Sans", sans-serif';
-    ctx.fillText(`${s.kantorNama.split('(')[0].trim()} · ${s.bidangNama}`.slice(0, 38), 390, y + 23);
-
-    ctx.fillStyle = '#15803d';
-    ctx.font = 'bold 13px "JetBrains Mono", monospace';
-    ctx.fillText(`${s.hariMasuk} hari`, 700, y + 23);
-
-    ctx.fillStyle = s.tidakHadir > 0 ? '#b91c1c' : '#64748b';
-    ctx.font = 'bold 13px "JetBrains Mono", monospace';
-    ctx.fillText(`${s.tidakHadir} hari`, 825, y + 23);
+    ctx.fillText(`${s.kantorNama.split('(')[0].trim()} · ${s.bidangNama}`.slice(0, 34), 380, y + 23);
 
     ctx.fillStyle = '#334155';
     ctx.font = '12px "JetBrains Mono", monospace';
-    ctx.fillText(`${s.rincian.liburDihitungMasuk + s.rincian.offDihitungMasuk} hari`, 950, y + 23);
+    ctx.fillText(String(s.rincian.hadirAbsensi), 660, y + 23);
+    ctx.fillText(String(s.rincian.liburDihitungMasuk + s.rincian.offDihitungMasuk), 735, y + 23);
 
     ctx.fillStyle = s.rincian.totalOverride > 0 ? '#b45309' : '#94a3b8';
-    ctx.fillText(String(s.rincian.totalOverride), 1065, y + 23);
+    ctx.fillText(String(s.rincian.totalOverride), 830, y + 23);
+
+    ctx.fillStyle = s.tidakHadir > 0 ? '#b91c1c' : '#64748b';
+    ctx.font = 'bold 12px "JetBrains Mono", monospace';
+    ctx.fillText(`${s.tidakHadir} hari`, 895, y + 23);
+
+    ctx.fillStyle = '#047857';
+    ctx.font = 'bold 13px "JetBrains Mono", monospace';
+    ctx.fillText(`${s.hariMasuk} hari`, 1015, y + 23);
   });
 
   // Footer (always uses authoritative server WIB clock)
