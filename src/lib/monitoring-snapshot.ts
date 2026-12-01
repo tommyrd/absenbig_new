@@ -21,6 +21,8 @@ export interface MonitoringCheckInRow {
   jabatan: string;
   kantorId?: number;
   kantorNama: string;
+  wilayahId?: number | null;
+  wilayahNama?: string | null;
   bidangNama: string;
   isWorkingToday: boolean;
   operationalStatus: OperationalStatus;
@@ -56,6 +58,8 @@ export function buildMonitoringCheckInRows(
       jabatan: w.jabatan,
       kantorId: w.kantorId,
       kantorNama: w.kantorNama,
+      wilayahId: w.wilayahId ?? null,
+      wilayahNama: w.wilayahNama ?? null,
       bidangNama: w.bidangNama,
       isWorkingToday: w.isWorkingToday,
       operationalStatus: w.operationalStatus,
@@ -72,7 +76,9 @@ export function buildMonitoringCheckInRows(
 export interface MonitoringSnapshotInput {
   tanggal: string; // YYYY-MM-DD (server WIB)
   serverTimeWib: string; // HH:mm or HH:mm:ss (server WIB)
-  filterLabel: string; // e.g., "Semua Karyawan · Semua Kantor"
+  filterLabel: string; // e.g., "Wilayah Pontianak · Semua Kantor"
+  regionName?: string | null;
+  fileNameSlug?: string | null;
   rows: MonitoringCheckInRow[];
 }
 
@@ -587,13 +593,19 @@ export async function createMonitoringCheckInImage(
   // Header left title & full Indonesian date.
   const titleX = logoX + logoSize + 18;
   const maxHeaderTitleW = stampBoxX - titleX - 24;
+  const regionHeaderSub = input.regionName
+    ? `ABSENSI BIGNET · WILAYAH ${input.regionName.toUpperCase()}`
+    : 'ABSENSI BIGNET · PER LOKASI KANTOR';
   ctx.fillStyle = '#fde2df';
   ctx.font = `700 15px ${FONT_SANS}`;
-  ctx.fillText('ABSENSI BIGNET · PER LOKASI KANTOR', titleX, CARD_Y + 44);
+  ctx.fillText(truncateText(ctx, regionHeaderSub, maxHeaderTitleW), titleX, CARD_Y + 44);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = `800 30px ${FONT_SANS}`;
-  ctx.fillText(truncateText(ctx, 'LAPORAN JAM MASUK', maxHeaderTitleW), titleX, CARD_Y + 82);
+  const mainTitle = input.regionName
+    ? `JAM MASUK · ${input.regionName.toUpperCase()}`
+    : 'LAPORAN JAM MASUK';
+  ctx.fillText(truncateText(ctx, mainTitle, maxHeaderTitleW), titleX, CARD_Y + 82);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = `700 18px ${FONT_SANS}`;
@@ -1018,7 +1030,15 @@ export async function createMonitoringCheckInImage(
     }, 'image/png');
   });
 
-  return new File([blob], `laporan-jam-masuk-bignet-${input.tanggal}.png`, {
+  const rawSlug = (input.fileNameSlug || input.regionName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const fileName = rawSlug
+    ? `jam-masuk-${rawSlug}-${input.tanggal}.png`
+    : `laporan-jam-masuk-bignet-${input.tanggal}.png`;
+
+  return new File([blob], fileName, {
     type: 'image/png',
   });
 }

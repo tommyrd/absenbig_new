@@ -643,10 +643,15 @@ export function getWorkforceToday(
 ): WorkforceMember[] {
   const today = getWibDateString();
   let query = `
-    SELECT k.*, kt.nama as kantor_nama, b.nama as bidang_nama
+    SELECT k.*,
+           kt.nama as kantor_nama,
+           b.nama as bidang_nama,
+           COALESCE(k.wilayah_penempatan_id, kt.wilayah_id) as resolved_wilayah_id,
+           w.nama as resolved_wilayah_nama
     FROM karyawan k
     JOIN kantor kt ON k.kantor_id = kt.id
     JOIN bidang_kerja b ON k.bidang_id = b.id
+    LEFT JOIN wilayah_operasional w ON w.id = COALESCE(k.wilayah_penempatan_id, kt.wilayah_id)
     WHERE k.aktif = 1
       AND COALESCE(k.is_system_archive, 0) = 0
       AND NOT EXISTS (
@@ -666,7 +671,10 @@ export function getWorkforceToday(
   }
   query += ` ORDER BY k.nama_lengkap ASC`;
 
-  const employees = db.prepare(query).all(...params) as unknown as Karyawan[];
+  const employees = db.prepare(query).all(...params) as unknown as (Karyawan & {
+    resolved_wilayah_id?: number | null;
+    resolved_wilayah_nama?: string | null;
+  })[];
 
   // Strip all sensitive data (no GPS, no photo path, no private request reason!)
   return employees.map((emp) => {
@@ -685,6 +693,8 @@ export function getWorkforceToday(
       bidangNama: emp.bidang_nama || '',
       kantorId: emp.kantor_id,
       kantorNama: emp.kantor_nama || '',
+      wilayahId: emp.resolved_wilayah_id ?? null,
+      wilayahNama: emp.resolved_wilayah_nama || null,
       dayType: day.dayType,
       operationalStatus: day.operationalStatus,
       sessionsCompleted: day.sessionsCompleted,

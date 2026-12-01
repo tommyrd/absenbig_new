@@ -556,6 +556,8 @@ export interface WorkforceMember {
   bidangNama: string;
   kantorId: number;
   kantorNama: string;
+  wilayahId?: number | null;
+  wilayahNama?: string | null;
   dayType: DayStatusType;
   operationalStatus: OperationalStatus;
   sessionsCompleted: number;

@@ -1,24 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Building2,
   Check,
   CheckCircle2,
-  Copy,
+  Clock,
   Download,
+  Globe,
   Image as ImageIcon,
   Loader2,
   MapPin,
   MessageCircle,
   RefreshCw,
   Share2,
+  UserCheck,
+  UserX,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { formatIndonesianDate } from '../../lib/attendance-share';
 import { canCopyImageToClipboard, copyPngFileToClipboard } from '../../lib/clipboard-image';
 import { getServerWibDateString } from '../../lib/server-clock-client';
 import {
-  buildMonitoringCheckInCaption,
   buildMonitoringCheckInRows,
   createMonitoringCheckInImage,
   type EarlyReportRow,
@@ -27,7 +29,13 @@ import {
   buildGroupMissingCheckInMessage,
   buildIndividualWaReminderUrl,
 } from '../../lib/whatsapp-reminder';
-import type { BidangKerja, Kantor, Pengajuan, WorkforceMember } from '../../shared/types';
+import type {
+  BidangKerja,
+  Kantor,
+  Pengajuan,
+  WilayahOperasional,
+  WorkforceMember,
+} from '../../shared/types';
 import { AttendanceTrendChart } from '../AttendanceTrendChart';
 import { DataTable, type ColumnDef } from '../DataTable';
 import { StatusBadge } from '../StatusBadge';
@@ -36,18 +44,27 @@ import { AdminMonitoringMapModal } from './AdminMonitoringMapModal';
 
 type QuickStatusFilter = 'ALL' | 'CHECKED_IN' | 'LATE' | 'NOT_CHECKED_IN' | 'LEAVE_OR_OFF';
 
+const UNASSIGNED_REGION_KEY = '__NONE__';
+
+interface RegionOption {
+  key: string; // String(wilayah.id) or UNASSIGNED_REGION_KEY
+  name: string;
+  total: number;
+  working: number;
+  checkedIn: number;
+  late: number;
+  missing: number;
+}
+
 interface SnapshotModalState {
   file: File;
   previewUrl: string;
-  caption: string;
   tanggal: string;
   serverTimeWib: string;
-  filterLabel: string;
-  rowCount: number;
-  scope: 'all' | 'filtered';
+  regionKey: string; // '' = all regions, String(id) = specific region, UNASSIGNED_REGION_KEY = without region
+  regionLabel: string;
   selectedOfficeId: string;
-  totalAllCount: number;
-  totalFilteredCount: number;
+  rowCount: number;
   canNativeShareFiles: boolean;
 }
 
@@ -76,26 +93,31 @@ async function copyTextSafe(text: string): Promise<boolean> {
   }
 }
 
+function shortOfficeName(name: string): string {
+  return name.split('(')[0].trim() || name;
+}
+
 export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: () => void }) {
   const [workforce, setWorkforce] = useState<WorkforceMember[]>([]);
   const [earlyRows, setEarlyRows] = useState<EarlyReportRow[]>([]);
   const [serverDate, setServerDate] = useState('');
   const [serverTimeWib, setServerTimeWib] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
+  const [regions, setRegions] = useState<WilayahOperasional[]>([]);
   const [offices, setOffices] = useState<Kantor[]>([]);
   const [bidangList, setBidangList] = useState<BidangKerja[]>([]);
+  const [wilayahFilter, setWilayahFilter] = useState('');
   const [kantorFilter, setKantorFilter] = useState('');
   const [bidangFilter, setBidangFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<QuickStatusFilter>('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Snapshot PNG & Share modal state
+  // Snapshot PNG modal state (Table-only image, per Wilayah Operasional)
   const [generatingPng, setGeneratingPng] = useState(false);
   const [snapshotModal, setSnapshotModal] = useState<SnapshotModalState | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
-  const [captionCopied, setCaptionCopied] = useState(false);
   const [imageCopied, setImageCopied] = useState(false);
   const [nativeShareBusy, setNativeShareBusy] = useState(false);
   const supportsImageCopy = canCopyImageToClipboard();
@@ -106,7 +128,7 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     setLoading(true);
     setError(null);
     try {
-      const [wf, early, reqs, off, bid] = await Promise.all([
+      const [wf, early, reqs, off, bid, reg] = await Promise.all([
         apiFetch<{ tanggal: string; serverTime?: string; items: WorkforceMember[] }>(
           '/api/v1/workforce/today'
         ),
@@ -114,6 +136,9 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         apiFetch<{ items: Pengajuan[] }>('/api/v1/requests?status=PENDING'),
         apiFetch<{ items: Kantor[] }>('/api/v1/master/offices'),
         apiFetch<{ items: BidangKerja[] }>('/api/v1/master/bidang'),
+        apiFetch<{ items: WilayahOperasional[] }>('/api/v1/master/regions').catch(() => ({
+          items: [] as WilayahOperasional[],
+        })),
       ]);
       setWorkforce(wf.items);
       setEarlyRows(early.items);
@@ -122,6 +147,7 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
       setPendingCount(reqs.items.length);
       setOffices(off.items);
       setBidangList(bid.items);
+      setRegions(reg.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat dashboard operasional.');
     } finally {
@@ -144,7 +170,6 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
   const closeSnapshotModal = useCallback(() => {
     setSnapshotModal(null);
     setModalNotice(null);
-    setCaptionCopied(false);
     setImageCopied(false);
   }, []);
 
@@ -154,37 +179,136 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     return map;
   }, [earlyRows]);
 
+  const officeRegionMap = useMemo(() => {
+    const map = new Map<number, { id: number | null; name: string | null }>();
+    for (const o of offices) {
+      map.set(o.id, { id: o.wilayah_id ?? null, name: o.wilayah_nama ?? null });
+    }
+    return map;
+  }, [offices]);
+
+  const resolveMemberRegion = useCallback(
+    (w: WorkforceMember): { key: string; name: string } => {
+      const fallback = officeRegionMap.get(w.kantorId);
+      const id = w.wilayahId ?? fallback?.id ?? null;
+      const name = w.wilayahNama || fallback?.name || null;
+      if (id !== null && id !== undefined) {
+        const masterName = regions.find((r) => r.id === id)?.nama;
+        return { key: String(id), name: masterName || name || `Wilayah #${id}` };
+      }
+      return { key: UNASSIGNED_REGION_KEY, name: 'Belum Diatur Wilayah' };
+    },
+    [officeRegionMap, regions]
+  );
+
+  // Build region summary options (active regions + any unassigned employees)
+  const regionOptions = useMemo<RegionOption[]>(() => {
+    const map = new Map<string, RegionOption>();
+    for (const r of regions) {
+      if (r.aktif === 1) {
+        map.set(String(r.id), {
+          key: String(r.id),
+          name: r.nama,
+          total: 0,
+          working: 0,
+          checkedIn: 0,
+          late: 0,
+          missing: 0,
+        });
+      }
+    }
+
+    for (const w of workforce) {
+      const reg = resolveMemberRegion(w);
+      const existing = map.get(reg.key) || {
+        key: reg.key,
+        name: reg.name,
+        total: 0,
+        working: 0,
+        checkedIn: 0,
+        late: 0,
+        missing: 0,
+      };
+      existing.total += 1;
+      if (w.sesi1Time) {
+        existing.working += 1;
+        existing.checkedIn += 1;
+        if (w.sesi1Terlambat) existing.late += 1;
+      } else if (w.isWorkingToday || w.operationalStatus === 'TIDAK_HADIR') {
+        existing.working += 1;
+        existing.missing += 1;
+      }
+      map.set(reg.key, existing);
+    }
+
+    return Array.from(map.values())
+      .filter((r) => r.total > 0)
+      .sort((a, b) => {
+        if (a.key === UNASSIGNED_REGION_KEY) return 1;
+        if (b.key === UNASSIGNED_REGION_KEY) return -1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [regions, workforce, resolveMemberRegion]);
+
+  // Offices visible in toolbar dropdown (narrowed to selected wilayah when active)
+  const visibleOffices = useMemo(() => {
+    if (!wilayahFilter) return offices;
+    if (wilayahFilter === UNASSIGNED_REGION_KEY) {
+      return offices.filter((o) => !o.wilayah_id);
+    }
+    return offices.filter((o) => String(o.wilayah_id ?? '') === wilayahFilter);
+  }, [offices, wilayahFilter]);
+
+  const handleSelectWilayah = (nextKey: string) => {
+    setWilayahFilter(nextKey);
+    if (nextKey && kantorFilter) {
+      const office = offices.find((o) => String(o.id) === kantorFilter);
+      const officeRegKey = office?.wilayah_id ? String(office.wilayah_id) : UNASSIGNED_REGION_KEY;
+      if (officeRegKey !== nextKey) setKantorFilter('');
+    }
+  };
+
   const baseFilteredWorkforce = useMemo(
     () =>
       workforce.filter((w) => {
+        if (wilayahFilter && resolveMemberRegion(w).key !== wilayahFilter) return false;
         if (kantorFilter && String(w.kantorId) !== kantorFilter) return false;
         if (bidangFilter && String(w.bidangId) !== bidangFilter) return false;
         return true;
       }),
-    [workforce, kantorFilter, bidangFilter]
+    [workforce, wilayahFilter, kantorFilter, bidangFilter, resolveMemberRegion]
   );
 
   const statusCounts = useMemo(() => {
+    let working = 0;
     let checkedIn = 0;
+    let doneAll = 0;
     let late = 0;
     let notCheckedIn = 0;
     let leaveOrOff = 0;
     for (const w of baseFilteredWorkforce) {
+      if (w.operationalStatus === 'HADIR') doneAll += 1;
       if (w.sesi1Time) {
+        working += 1;
         checkedIn += 1;
         if (w.sesi1Terlambat) late += 1;
       } else if (w.isWorkingToday || w.operationalStatus === 'TIDAK_HADIR') {
+        working += 1;
         notCheckedIn += 1;
       } else {
         leaveOrOff += 1;
       }
     }
+    const percentCheckedIn = working > 0 ? Math.round((checkedIn / working) * 100) : 0;
     return {
       all: baseFilteredWorkforce.length,
+      working,
       checkedIn,
+      doneAll,
       late,
       notCheckedIn,
       leaveOrOff,
+      percentCheckedIn,
     };
   }, [baseFilteredWorkforce]);
 
@@ -202,58 +326,17 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     [baseFilteredWorkforce, statusFilter]
   );
 
-  const officeBreakdown = useMemo(() => {
-    const map = new Map<
-      number,
-      { id: number; name: string; working: number; checkedIn: number; late: number; missing: number }
-    >();
-    for (const o of offices) {
-      map.set(o.id, {
-        id: o.id,
-        name: o.nama.split('(')[0].trim(),
-        working: 0,
-        checkedIn: 0,
-        late: 0,
-        missing: 0,
-      });
-    }
-    for (const w of workforce) {
-      const entry = map.get(w.kantorId) || {
-        id: w.kantorId,
-        name: w.kantorNama.split('(')[0].trim(),
-        working: 0,
-        checkedIn: 0,
-        late: 0,
-        missing: 0,
-      };
-      if (w.isWorkingToday) entry.working += 1;
-      if (w.sesi1Time) {
-        entry.checkedIn += 1;
-        if (w.sesi1Terlambat) entry.late += 1;
-      } else if (w.isWorkingToday || w.operationalStatus === 'TIDAK_HADIR') {
-        entry.missing += 1;
-      }
-      map.set(w.kantorId, entry);
-    }
-    return Array.from(map.values()).filter((item) => item.working > 0 || item.checkedIn > 0 || item.missing > 0);
-  }, [offices, workforce]);
-
-  const missingMembers = useMemo(
+  const scopedMissingMembers = useMemo(
     () =>
-      workforce.filter(
+      baseFilteredWorkforce.filter(
         (w) => !w.sesi1Time && (w.isWorkingToday || w.operationalStatus === 'TIDAK_HADIR')
       ),
-    [workforce]
+    [baseFilteredWorkforce]
   );
 
-  const missingCheckInCount = missingMembers.length;
-
   const handleCopyMissingWaList = async () => {
-    const scoped = kantorFilter
-      ? missingMembers.filter((m) => String(m.kantorId) === kantorFilter)
-      : missingMembers;
     const msg = buildGroupMissingCheckInMessage(
-      scoped,
+      scopedMissingMembers,
       serverDate || getServerWibDateString(),
       serverTimeWib
     );
@@ -264,57 +347,52 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     }
   };
 
-  const activeFilterLabel = useMemo(() => {
-    const kantorName = kantorFilter
-      ? offices.find((o) => String(o.id) === kantorFilter)?.nama.split('(')[0].trim() || 'Kantor Terpilih'
-      : 'Semua Kantor';
-    const bidangName = bidangFilter
-      ? bidangList.find((b) => String(b.id) === bidangFilter)?.nama || 'Bidang Terpilih'
-      : 'Semua Bidang';
-    return `${kantorName} · ${bidangName}`;
-  }, [kantorFilter, bidangFilter, offices, bidangList]);
-
-  const hasActiveFilter = Boolean(kantorFilter || bidangFilter);
-
-  const generateSnapshotForScope = useCallback(
+  // Generate Table-Only PNG scoped by Wilayah Operasional (and optional Kantor within that region)
+  const generateSnapshotForRegion = useCallback(
     async (
-      scope: 'all' | 'filtered',
+      regionKey: string,
+      officeId: string,
       freshWorkforce: WorkforceMember[],
       freshEarly: EarlyReportRow[],
       tanggal: string,
-      timeWib: string,
-      overrideOfficeId = ''
+      timeWib: string
     ) => {
-      const filteredList = freshWorkforce.filter((w) => {
-        if (kantorFilter && String(w.kantorId) !== kantorFilter) return false;
-        if (bidangFilter && String(w.bidangId) !== bidangFilter) return false;
-        return true;
-      });
+      let targetList = freshWorkforce;
+      let regionName: string | null = null;
+      let regionLabel = 'Semua Wilayah';
+      let fileNameSlug = 'semua-wilayah';
 
-      let targetList = scope === 'filtered' ? filteredList : freshWorkforce;
-      let label =
-        scope === 'filtered' && hasActiveFilter
-          ? activeFilterLabel
-          : 'Semua Karyawan · Semua Kantor';
+      if (regionKey) {
+        targetList = targetList.filter((w) => resolveMemberRegion(w).key === regionKey);
+        const foundReg =
+          regionOptions.find((r) => r.key === regionKey)?.name ||
+          regions.find((r) => String(r.id) === regionKey)?.nama ||
+          (regionKey === UNASSIGNED_REGION_KEY ? 'Belum Diatur Wilayah' : 'Wilayah Terpilih');
+        regionName = foundReg;
+        regionLabel = `Wilayah ${foundReg}`;
+        fileNameSlug = foundReg;
+      }
 
-      if (overrideOfficeId) {
-        targetList = freshWorkforce.filter((w) => String(w.kantorId) === overrideOfficeId);
-        const officeName =
-          offices.find((o) => String(o.id) === overrideOfficeId)?.nama.split('(')[0].trim() ||
-          'Kantor Terpilih';
-        label = `${officeName} · Semua Bidang`;
+      if (officeId) {
+        targetList = targetList.filter((w) => String(w.kantorId) === officeId);
+        const officeName = shortOfficeName(
+          offices.find((o) => String(o.id) === officeId)?.nama || 'Kantor Terpilih'
+        );
+        regionLabel = regionName ? `${regionName} · ${officeName}` : officeName;
+        fileNameSlug = regionName ? `${regionName}-${officeName}` : officeName;
       }
 
       const rows = buildMonitoringCheckInRows(targetList, freshEarly);
       const snapshotInput = {
         tanggal: tanggal || getServerWibDateString(),
         serverTimeWib: timeWib || '--:--',
-        filterLabel: label,
+        filterLabel: regionLabel,
+        regionName: officeId ? regionLabel : regionName,
+        fileNameSlug,
         rows,
       };
 
       const file = await createMonitoringCheckInImage(snapshotInput);
-      const caption = buildMonitoringCheckInCaption(snapshotInput);
       const previewUrl = URL.createObjectURL(file);
       const canNativeShareFiles =
         typeof navigator.share === 'function' &&
@@ -323,29 +401,25 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
       setSnapshotModal({
         file,
         previewUrl,
-        caption,
         tanggal: snapshotInput.tanggal,
         serverTimeWib: snapshotInput.serverTimeWib,
-        filterLabel: label,
+        regionKey,
+        regionLabel,
+        selectedOfficeId: officeId,
         rowCount: rows.length,
-        scope,
-        selectedOfficeId: overrideOfficeId,
-        totalAllCount: freshWorkforce.length,
-        totalFilteredCount: filteredList.length,
         canNativeShareFiles,
       });
     },
-    [activeFilterLabel, bidangFilter, hasActiveFilter, kantorFilter, offices]
+    [offices, regionOptions, regions, resolveMemberRegion]
   );
 
-  const handleOpenMonitoringSnapshot = async (requestedScope: 'all' | 'filtered' = 'all') => {
+  const handleOpenMonitoringSnapshot = async (explicitRegionKey?: string) => {
     if (generatingPng || loading) return;
     setGeneratingPng(true);
     setSnapshotError(null);
     setModalNotice(null);
-    setCaptionCopied(false);
+    setImageCopied(false);
     try {
-      // Pull fresh live data & server WIB time so EVERY employee who just checked in is captured.
       let latestWorkforce = workforce;
       let latestEarly = earlyRows;
       let tanggal = serverDate;
@@ -370,8 +444,23 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         // Keep last synced server data if live refresh encounters a brief hiccup.
       }
 
-      const effectiveScope = requestedScope === 'filtered' && hasActiveFilter ? 'filtered' : 'all';
-      await generateSnapshotForScope(effectiveScope, latestWorkforce, latestEarly, tanggal, timeWib);
+      // Default to active Wilayah filter, or the FIRST operational region (never lump regions together by default)
+      const defaultRegionKey =
+        explicitRegionKey !== undefined
+          ? explicitRegionKey
+          : wilayahFilter || (regionOptions.length > 0 ? regionOptions[0].key : '');
+
+      const defaultOfficeId =
+        explicitRegionKey === undefined && wilayahFilter && kantorFilter ? kantorFilter : '';
+
+      await generateSnapshotForRegion(
+        defaultRegionKey,
+        defaultOfficeId,
+        latestWorkforce,
+        latestEarly,
+        tanggal,
+        timeWib
+      );
     } catch (err) {
       setSnapshotError(
         err instanceof Error ? err.message : 'Gagal membuat gambar PNG laporan jam masuk.'
@@ -381,44 +470,42 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     }
   };
 
-  const handleSwitchSnapshotScope = async (nextScope: 'all' | 'filtered') => {
+  const handleSwitchSnapshotRegion = async (nextRegionKey: string) => {
     if (!snapshotModal || generatingPng) return;
     setGeneratingPng(true);
     setModalNotice(null);
-    setCaptionCopied(false);
     setImageCopied(false);
     try {
-      await generateSnapshotForScope(
-        nextScope,
+      await generateSnapshotForRegion(
+        nextRegionKey,
+        '',
         workforce,
         earlyRows,
         snapshotModal.tanggal,
-        snapshotModal.serverTimeWib,
-        ''
+        snapshotModal.serverTimeWib
       );
     } catch (err) {
       setModalNotice(
-        err instanceof Error ? err.message : 'Gagal memperbarui cakupan gambar PNG.'
+        err instanceof Error ? err.message : 'Gagal memuat gambar PNG untuk wilayah ini.'
       );
     } finally {
       setGeneratingPng(false);
     }
   };
 
-  const handleSwitchSnapshotOffice = async (officeId: string) => {
+  const handleSwitchSnapshotOffice = async (nextOfficeId: string) => {
     if (!snapshotModal || generatingPng) return;
     setGeneratingPng(true);
     setModalNotice(null);
-    setCaptionCopied(false);
     setImageCopied(false);
     try {
-      await generateSnapshotForScope(
-        'all',
+      await generateSnapshotForRegion(
+        snapshotModal.regionKey,
+        nextOfficeId,
         workforce,
         earlyRows,
         snapshotModal.tanggal,
-        snapshotModal.serverTimeWib,
-        officeId
+        snapshotModal.serverTimeWib
       );
     } catch (err) {
       setModalNotice(
@@ -429,15 +516,24 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     }
   };
 
+  const modalOfficesForRegion = useMemo(() => {
+    if (!snapshotModal) return [];
+    if (!snapshotModal.regionKey) return offices;
+    if (snapshotModal.regionKey === UNASSIGNED_REGION_KEY) {
+      return offices.filter((o) => !o.wilayah_id);
+    }
+    return offices.filter((o) => String(o.wilayah_id ?? '') === snapshotModal.regionKey);
+  }, [offices, snapshotModal]);
+
   const handleCopySnapshotImage = async () => {
     if (!snapshotModal) return;
     const copied = await copyPngFileToClipboard(snapshotModal.file);
     if (copied) {
       setImageCopied(true);
-      setModalNotice('Gambar PNG disalin ke clipboard! Tinggal Ctrl+V / tempel ke grup WhatsApp Web.');
+      setModalNotice('Gambar tabel berhasil disalin! Tinggal tempel (Ctrl+V) ke grup.');
       window.setTimeout(() => setImageCopied(false), 2500);
     } else {
-      setModalNotice('Browser ini belum mendukung salin gambar langsung. Gunakan Unduh PNG.');
+      setModalNotice('Browser ini belum mendukung salin gambar langsung. Gunakan Unduh Gambar.');
     }
   };
 
@@ -450,69 +546,35 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
     link.remove();
   };
 
-  const handleDownloadOnly = () => {
+  const handleDownloadImageOnly = () => {
     if (!snapshotModal) return;
     triggerDownloadPng(snapshotModal.file, snapshotModal.previewUrl);
     setModalNotice(`Gambar ${snapshotModal.file.name} berhasil diunduh.`);
   };
 
-  const handleCopyCaption = async () => {
-    if (!snapshotModal) return;
-    const copied = await copyTextSafe(snapshotModal.caption);
-    if (copied) {
-      setCaptionCopied(true);
-      setModalNotice('Caption laporan jam masuk berhasil disalin ke clipboard.');
-      window.setTimeout(() => setCaptionCopied(false), 2500);
-    } else {
-      setModalNotice('Salin manual teks caption di kotak caption.');
-    }
-  };
-
-  const handleDownloadAndCopy = async () => {
-    if (!snapshotModal) return;
-    triggerDownloadPng(snapshotModal.file, snapshotModal.previewUrl);
-    const copied = await copyTextSafe(snapshotModal.caption);
-    if (copied) {
-      setCaptionCopied(true);
-      setModalNotice('PNG laporan jam masuk diunduh & caption disalin! Siap dikirim ke grup.');
-      window.setTimeout(() => setCaptionCopied(false), 2500);
-    } else {
-      setModalNotice('PNG laporan jam masuk berhasil diunduh.');
-    }
-  };
-
-  const handleNativeShare = async () => {
+  const handleShareImageOnly = async () => {
     if (!snapshotModal || nativeShareBusy) return;
     setNativeShareBusy(true);
     setModalNotice(null);
     try {
       await navigator.share({
         files: [snapshotModal.file],
-        title: `Laporan Jam Masuk Harian — ${snapshotModal.tanggal}`,
-        text: snapshotModal.caption,
+        title: `Tabel Jam Masuk — ${snapshotModal.regionLabel}`,
       });
       closeSnapshotModal();
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      await handleDownloadAndCopy();
+      handleDownloadImageOnly();
     } finally {
       setNativeShareBusy(false);
     }
   };
 
-  const lateCount = earlyRows.filter((r) => r.status_ketepatan === 'TERLAMBAT').length;
-  const workingCount = workforce.filter((w) => w.isWorkingToday).length;
-  const doneCount = workforce.filter((w) => w.operationalStatus === 'HADIR').length;
+  const formattedDateHeading = serverDate
+    ? formatIndonesianDate(serverDate, 'long')
+    : 'Hari Ini';
 
   const wfCols: ColumnDef<WorkforceMember>[] = [
-    {
-      key: 'nik',
-      header: 'NIK',
-      sortValue: (r) => r.nik,
-      render: (r) => (
-        <span className="font-mono text-xs text-slate-600 dark:text-slate-400">{r.nik}</span>
-      ),
-    },
     {
       key: 'nama',
       header: 'Karyawan',
@@ -523,34 +585,45 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
             karyawanId={r.karyawanId}
             name={r.namaLengkap}
             role="KARYAWAN"
-            subtitle={`${r.bidangNama} · ${r.kantorNama.split('(')[0].trim()}`}
+            subtitle={`${r.bidangNama} · ${shortOfficeName(r.kantorNama)}`}
             size="sm"
-            className="!rounded-full"
+            className="!rounded-full shrink-0"
           />
           <div className="min-w-0">
-            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">{r.namaLengkap}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{r.bidangNama}</p>
+            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {r.namaLengkap}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              <span>{r.bidangNama}</span>
+              <span className="mx-1 text-slate-300 dark:text-slate-600">·</span>
+              <span className="font-mono">{r.nik}</span>
+            </p>
           </div>
         </div>
       ),
     },
     {
-      key: 'penempatan',
-      header: 'Kantor / Bidang',
-      sortValue: (r) => r.kantorNama,
-      render: (r) => (
-        <div className="text-xs">
-          <p className="font-medium text-slate-800 dark:text-slate-200">
-            {r.kantorNama.split('(')[0].trim()}
-          </p>
-          <p className="text-slate-500 dark:text-slate-400">{r.bidangNama}</p>
-        </div>
-      ),
+      key: 'wilayah',
+      header: 'Wilayah & Kantor',
+      sortValue: (r) => `${resolveMemberRegion(r).name} ${r.kantorNama}`,
+      render: (r) => {
+        const reg = resolveMemberRegion(r);
+        return (
+          <div className="text-xs min-w-0">
+            <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+              {reg.key === UNASSIGNED_REGION_KEY ? '—' : reg.name}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {shortOfficeName(r.kantorNama)}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: 'sesi1',
       header: 'Jam Masuk (Sesi 1)',
-      sortValue: (r) => r.sesi1Time || '99:99',
+      sortValue: (r) => r.sesi1Time || (r.isWorkingToday ? '98:00' : '99:99'),
       render: (r) => {
         const early = earlyByEmp.get(r.karyawanId);
         const lateMins = early?.keterlambatan_menit ?? 0;
@@ -568,11 +641,11 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
               </span>
               {r.sesi1Terlambat ? (
                 <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                  {lateMins > 0 ? `+${lateMins}m` : 'Terlambat'}
+                  {lateMins > 0 ? `Terlambat +${lateMins}m` : 'Terlambat'}
                 </span>
               ) : (
                 <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  Tepat
+                  Tepat Waktu
                 </span>
               )}
             </div>
@@ -585,8 +658,8 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         if (r.operationalStatus === 'TIDAK_HADIR') {
           return (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-semibold">
-                Tidak masuk
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-semibold">
+                Tidak Masuk
               </span>
               {waUrl && (
                 <a
@@ -597,7 +670,7 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold"
                 >
                   <MessageCircle className="w-3 h-3" />
-                  WA
+                  Ingatkan WA
                 </a>
               )}
             </div>
@@ -605,8 +678,8 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         }
         return r.isWorkingToday ? (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold">
-              Belum absen
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold">
+              Belum Absen
             </span>
             {waUrl && (
               <a
@@ -617,70 +690,106 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold"
               >
                 <MessageCircle className="w-3 h-3" />
-                WA
+                Ingatkan WA
               </a>
             )}
           </div>
         ) : (
-          <span className="text-xs text-slate-400 dark:text-slate-500">—</span>
+          <span className="text-xs text-slate-400 dark:text-slate-500">Tidak wajib absen</span>
         );
       },
     },
     {
       key: 'progres',
-      header: 'Progres Sesi',
-      sortValue: (r) => r.sessionsCompleted,
-      render: (r) => (
-        <span className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-          {r.sessionsCompleted} / {r.sessionsTotal} sesi
-        </span>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status Operasional',
-      sortValue: (r) => r.operationalStatus,
-      render: (r) => <StatusBadge status={r.operationalStatus} />,
+      header: 'Progres & Status',
+      sortValue: (r) => r.sessionsCompleted * 10 - (r.sesi1Time ? 0 : 1),
+      render: (r) => {
+        const pct =
+          r.sessionsTotal > 0
+            ? Math.min(100, Math.round((r.sessionsCompleted / r.sessionsTotal) * 100))
+            : 0;
+        return (
+          <div className="flex flex-col gap-1.5 min-w-[130px]">
+            <div className="flex items-center justify-between gap-2">
+              <StatusBadge status={r.operationalStatus} />
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                {r.sessionsCompleted}/{r.sessionsTotal}
+              </span>
+            </div>
+            {r.sessionsTotal > 0 && (
+              <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    r.sessionsCompleted >= r.sessionsTotal
+                      ? 'bg-emerald-500'
+                      : r.sessionsCompleted > 0
+                        ? 'bg-brand-500'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
+  const activeScopeTitle = wilayahFilter
+    ? regionOptions.find((r) => r.key === wilayahFilter)?.name || 'Wilayah Terpilih'
+    : 'Semua Wilayah Operasional';
+
   return (
-    <div className="space-y-5 sm:space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-            Dashboard & Monitoring Operasional
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Pantau jam masuk sesi 1, kehadiran hari ini, dan unduh laporan gambar (PNG) untuk dibagikan.
+    <div className="space-y-5">
+      {/* Clean Header with Date & Primary Actions */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+              Monitoring Kehadiran Hari Ini
+            </h1>
+            {serverTimeWib && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+                <Clock className="w-3 h-3 text-[#c0392b]" />
+                {serverTimeWib.slice(0, 5)} WIB
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {formattedDateHeading} · Menampilkan{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {activeScopeTitle}
+            </span>
           </p>
         </div>
-        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || generatingPng}
+            onClick={() => void handleOpenMonitoringSnapshot()}
+            className="min-h-[42px] sm:h-9 px-3.5 bg-[#c0392b] hover:bg-[#a93226] disabled:opacity-55 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+          >
+            {generatingPng ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>{generatingPng ? 'Menyiapkan Tabel...' : 'Unduh Gambar Jam Masuk'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setMapOpen(true)}
-            className="min-h-[44px] sm:h-9 px-3.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+            className="min-h-[42px] sm:h-9 px-3.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
           >
             <MapPin className="w-3.5 h-3.5 text-[#c0392b] dark:text-brand-400" />
             Peta Lokasi
           </button>
           <button
             type="button"
-            disabled={loading || generatingPng}
-            onClick={() => void handleOpenMonitoringSnapshot()}
-            className="min-h-[44px] sm:h-9 px-3.5 bg-[#c0392b] hover:bg-[#a93226] disabled:opacity-55 text-white rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-          >
-            {generatingPng ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <ImageIcon className="w-3.5 h-3.5" />
-            )}
-            <span>{generatingPng ? 'Menyiapkan PNG...' : 'Unduh / Bagikan PNG Jam Masuk'}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => void loadAll()}
-            className="min-h-[44px] sm:h-9 px-3.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
+            className="min-h-[42px] sm:h-9 px-3 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Muat Ulang
@@ -705,164 +814,311 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Bekerja Hari Ini</p>
-          <p className="font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums mt-1">
-            {workingCount}
+      {/* 4 Clear, Clickable KPI Cards (Scoped to Active Wilayah/Filter) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'CHECKED_IN' ? 'ALL' : 'CHECKED_IN')}
+          className={`text-left rounded-2xl border p-4 transition-all ${
+            statusFilter === 'CHECKED_IN'
+              ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 ring-1 ring-emerald-500/30'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-300 dark:hover:border-emerald-800'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Sudah Masuk
+            </span>
+            <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {statusCounts.checkedIn}
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              / {statusCounts.working} wajib kerja
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all"
+              style={{ width: `${statusCounts.percentCheckedIn}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+            {statusCounts.percentCheckedIn}% masuk · Tuntas penuh: {statusCounts.doneAll}
           </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Tuntas Hadir</p>
-          <p className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-1">
-            {doneCount}
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setStatusFilter(statusFilter === 'NOT_CHECKED_IN' ? 'ALL' : 'NOT_CHECKED_IN')
+          }
+          className={`text-left rounded-2xl border p-4 transition-all ${
+            statusFilter === 'NOT_CHECKED_IN'
+              ? 'border-[#c0392b] bg-red-50/70 dark:bg-red-950/35 ring-1 ring-[#c0392b]/30'
+              : statusCounts.notCheckedIn > 0
+                ? 'border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 hover:border-red-300'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Belum Absen
+            </span>
+            <UserX
+              className={`w-4 h-4 shrink-0 ${
+                statusCounts.notCheckedIn > 0
+                  ? 'text-[#c0392b] dark:text-red-400'
+                  : 'text-slate-400'
+              }`}
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span
+              className={`font-mono text-2xl font-bold tabular-nums ${
+                statusCounts.notCheckedIn > 0
+                  ? 'text-[#c0392b] dark:text-red-400'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {statusCounts.notCheckedIn}
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">karyawan</span>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5">
+            {statusCounts.notCheckedIn > 0
+              ? 'Klik untuk cek siapa belum absen'
+              : 'Semua karyawan wajib kerja sudah masuk'}
           </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Terlambat Sesi 1</p>
-          <p className="font-mono text-2xl font-bold text-amber-700 dark:text-amber-400 tabular-nums mt-1">
-            {lateCount}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'LATE' ? 'ALL' : 'LATE')}
+          className={`text-left rounded-2xl border p-4 transition-all ${
+            statusFilter === 'LATE'
+              ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/35 ring-1 ring-amber-500/30'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-amber-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Terlambat Sesi 1
+            </span>
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 ${
+                statusCounts.late > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
+              }`}
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span
+              className={`font-mono text-2xl font-bold tabular-nums ${
+                statusCounts.late > 0
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {statusCounts.late}
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">karyawan</span>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5">
+            {statusCounts.leaveOrOff > 0
+              ? `+ ${statusCounts.leaveOrOff} izin / cuti / libur`
+              : 'Masuk di luar jam sesi 1'}
           </p>
-        </div>
+        </button>
+
         <button
           type="button"
           onClick={onNavigateApproval}
-          className="text-left bg-navy-900 dark:bg-slate-900 border border-navy-800 dark:border-brand-700/70 text-white rounded-xl p-4 hover:bg-navy-800 dark:hover:bg-slate-800 transition-colors"
+          className="text-left bg-navy-900 dark:bg-slate-900 border border-navy-800 dark:border-brand-700/70 text-white rounded-2xl p-4 hover:bg-navy-800 dark:hover:bg-slate-800 transition-colors"
         >
-          <p className="text-xs text-brand-200">Menunggu Approval</p>
-          <p className="font-mono text-2xl font-bold tabular-nums mt-1">{pendingCount}</p>
-          <p className="text-[11px] text-slate-300 mt-0.5">Klik untuk proses pengajuan →</p>
+          <p className="text-xs font-semibold text-brand-200">Menunggu Approval</p>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-mono text-2xl font-bold tabular-nums">{pendingCount}</span>
+            <span className="text-xs text-slate-300">pengajuan</span>
+          </div>
+          <p className="text-[11px] text-slate-300 mt-2.5">Proses cuti, izin, off →</p>
         </button>
       </div>
 
-      {/* Operational Anomaly & Per-Office Summary Strip */}
-      {!loading && (lateCount > 0 || missingCheckInCount > 0) && (
+      {/* Ringkasan per Wilayah Operasional (1-Click Filter + Quick Download per Region) */}
+      {!loading && regionOptions.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#c0392b] dark:text-brand-400 shrink-0" />
+              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                Ringkasan per Wilayah Operasional
+              </h2>
+            </div>
+            {wilayahFilter && (
+              <button
+                type="button"
+                onClick={() => handleSelectWilayah('')}
+                className="text-xs font-semibold text-[#c0392b] dark:text-brand-400 hover:underline"
+              >
+                Tampilkan Semua Wilayah
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {regionOptions.map((reg) => {
+              const selected = wilayahFilter === reg.key;
+              const pct = reg.working > 0 ? Math.round((reg.checkedIn / reg.working) * 100) : 100;
+              return (
+                <div
+                  key={reg.key}
+                  className={`rounded-xl border p-3 transition-all flex flex-col justify-between gap-2 ${
+                    selected
+                      ? 'border-[#c0392b] bg-brand-50/60 dark:bg-brand-950/35 ring-1 ring-[#c0392b]/30'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectWilayah(selected ? '' : reg.key)}
+                    className="text-left w-full space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {reg.name}
+                      </span>
+                      <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                        {reg.checkedIn}/{reg.working} Masuk
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Total {reg.total} karyawan</span>
+                      <span>
+                        {reg.missing > 0 ? (
+                          <strong className="text-[#c0392b] dark:text-red-400">
+                            {reg.missing} belum absen
+                          </strong>
+                        ) : (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                            Lengkap
+                          </span>
+                        )}
+                        {reg.late > 0 ? ` · ${reg.late} telat` : ''}
+                      </span>
+                    </div>
+                  </button>
+
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectWilayah(selected ? '' : reg.key)}
+                      className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      {selected ? 'Filter Aktif ✓' : 'Filter Wilayah Ini'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={generatingPng}
+                      onClick={() => void handleOpenMonitoringSnapshot(reg.key)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#c0392b] text-[11px] font-semibold text-[#c0392b] dark:text-brand-300 transition-colors"
+                    >
+                      <Download className="w-3 h-3" />
+                      Gambar Tabel
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Actionable WA Reminder Strip (Only when employees haven't checked in yet) */}
+      {!loading && scopedMissingMembers.length > 0 && (
         <div className="rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950 dark:text-amber-100">
+          <div className="flex items-start sm:items-center gap-2 text-xs text-amber-950 dark:text-amber-100">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
             <span>
-              <strong>Perhatian Operasional Hari Ini:</strong>{' '}
-              {lateCount > 0 ? `${lateCount} karyawan terlambat Sesi 1` : ''}
-              {lateCount > 0 && missingCheckInCount > 0 ? ' · ' : ''}
-              {missingCheckInCount > 0 ? `${missingCheckInCount} karyawan wajib kerja belum absen Sesi 1` : ''}
+              <strong>{scopedMissingMembers.length} karyawan</strong> di{' '}
+              <strong>{activeScopeTitle}</strong> belum absen Sesi 1.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {lateCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setStatusFilter(statusFilter === 'LATE' ? 'ALL' : 'LATE')}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white"
-              >
-                {statusFilter === 'LATE' ? 'Reset Filter' : `Lihat Terlambat (${lateCount})`}
-              </button>
-            )}
-            {missingCheckInCount > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setStatusFilter(statusFilter === 'NOT_CHECKED_IN' ? 'ALL' : 'NOT_CHECKED_IN')
-                  }
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#c0392b] hover:bg-[#a93226] text-white"
-                >
-                  {statusFilter === 'NOT_CHECKED_IN'
-                    ? 'Reset Filter'
-                    : `Belum Absen (${missingCheckInCount})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyMissingWaList()}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 text-white inline-flex items-center gap-1"
-                >
-                  {waListCopied ? <Check className="w-3.5 h-3.5" /> : <MessageCircle className="w-3.5 h-3.5" />}
-                  {waListCopied ? 'Daftar WA Tersalin' : 'Salin Daftar WA'}
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter(statusFilter === 'NOT_CHECKED_IN' ? 'ALL' : 'NOT_CHECKED_IN')
+              }
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70"
+            >
+              {statusFilter === 'NOT_CHECKED_IN' ? 'Tampilkan Semua' : 'Lihat Daftar'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyMissingWaList()}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 text-white inline-flex items-center gap-1"
+            >
+              {waListCopied ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <MessageCircle className="w-3.5 h-3.5" />
+              )}
+              {waListCopied ? 'Daftar WA Tersalin' : 'Salin Pengingat WA'}
+            </button>
           </div>
         </div>
       )}
 
-      {!loading && officeBreakdown.length > 1 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {officeBreakdown.map((item) => {
-            const selected = kantorFilter === String(item.id);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setKantorFilter(selected ? '' : String(item.id))}
-                className={`text-left rounded-xl border p-3 transition-colors ${
-                  selected
-                    ? 'border-[#c0392b] bg-brand-50/70 dark:bg-brand-950/35 ring-1 ring-[#c0392b]/30'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                    <Building2 className="w-3.5 h-3.5 text-[#c0392b] dark:text-brand-400 shrink-0" />
-                    <span className="truncate">{item.name}</span>
-                  </span>
-                  <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
-                    {item.checkedIn}/{item.working}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Masuk: {item.checkedIn} · Terlambat: {item.late} · Belum absen: {item.missing}
-                </p>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Monitoring Table */}
+      {/* Main Readable Attendance Table */}
       <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-            Monitoring Kehadiran & Laporan Jam Masuk Hari Ini
+            Daftar Kehadiran Karyawan ({filteredWorkforce.length})
           </h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Total <span className="font-semibold text-slate-700 dark:text-slate-300">{workforce.length} karyawan</span> siap di-capture penuh ke gambar PNG
-          </p>
-        </div>
 
-        {/* One-Click Quick Status Filters */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'ALL', label: 'Semua', count: statusCounts.all },
-              { id: 'CHECKED_IN', label: 'Sudah Masuk', count: statusCounts.checkedIn },
-              { id: 'LATE', label: 'Terlambat', count: statusCounts.late },
-              { id: 'NOT_CHECKED_IN', label: 'Belum Masuk', count: statusCounts.notCheckedIn },
-              { id: 'LEAVE_OR_OFF', label: 'Izin / Cuti / Libur', count: statusCounts.leaveOrOff },
-            ] as { id: QuickStatusFilter; label: string; count: number }[]
-          ).map((chip) => {
-            const active = statusFilter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setStatusFilter(chip.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
-                  active
-                    ? 'bg-[#c0392b] text-white border-[#c0392b] shadow-xs'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>{chip.label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'text-white/90' : 'text-slate-400 dark:text-slate-500'
+          {/* Clean Status Filter Chips */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'ALL', label: 'Semua', count: statusCounts.all },
+                { id: 'CHECKED_IN', label: 'Sudah Masuk', count: statusCounts.checkedIn },
+                { id: 'NOT_CHECKED_IN', label: 'Belum Absen', count: statusCounts.notCheckedIn },
+                { id: 'LATE', label: 'Terlambat', count: statusCounts.late },
+                { id: 'LEAVE_OR_OFF', label: 'Izin / Off / Libur', count: statusCounts.leaveOrOff },
+              ] as { id: QuickStatusFilter; label: string; count: number }[]
+            ).map((chip) => {
+              const active = statusFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setStatusFilter(chip.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[#c0392b] text-white border-[#c0392b] shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {chip.count}
-                </span>
-              </button>
-            );
-          })}
+                  <span>{chip.label}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-white/90' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {chip.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <DataTable
@@ -872,29 +1128,48 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
           loading={loading}
           error={error}
           onRetry={loadAll}
-          searchPlaceholder="Cari NIK atau nama karyawan..."
+          searchPlaceholder="Cari nama, NIK, wilayah, atau bidang..."
           searchFilter={(r, q) =>
             r.namaLengkap.toLowerCase().includes(q) ||
             r.nik.toLowerCase().includes(q) ||
-            r.bidangNama.toLowerCase().includes(q)
+            r.bidangNama.toLowerCase().includes(q) ||
+            r.kantorNama.toLowerCase().includes(q) ||
+            resolveMemberRegion(r).name.toLowerCase().includes(q)
           }
           filterToolbar={
             <>
+              {regionOptions.length > 0 && (
+                <select
+                  value={wilayahFilter}
+                  onChange={(e) => handleSelectWilayah(e.target.value)}
+                  aria-label="Filter Wilayah Operasional"
+                  className="min-h-[44px] sm:h-9 px-2.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 w-full sm:w-auto"
+                >
+                  <option value="">Semua Wilayah</option>
+                  {regionOptions.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.name} ({r.total})
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={kantorFilter}
                 onChange={(e) => setKantorFilter(e.target.value)}
+                aria-label="Filter Kantor"
                 className="min-h-[44px] sm:h-9 px-2.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 w-full sm:w-auto"
               >
                 <option value="">Semua Kantor</option>
-                {offices.map((o) => (
+                {visibleOffices.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.nama}
+                    {shortOfficeName(o.nama)}
                   </option>
                 ))}
               </select>
               <select
                 value={bidangFilter}
                 onChange={(e) => setBidangFilter(e.target.value)}
+                aria-label="Filter Bidang Kerja"
                 className="min-h-[44px] sm:h-9 px-2.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 w-full sm:w-auto"
               >
                 <option value="">Semua Bidang</option>
@@ -919,7 +1194,7 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
         initialOfficeId={kantorFilter}
       />
 
-      {/* Monitoring Check-In PNG Preview & Share Modal */}
+      {/* Table-Only PNG Preview & Download Modal (Per Wilayah Operasional, NO Caption) */}
       {snapshotModal && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
@@ -929,7 +1204,7 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
             role="dialog"
             aria-modal="true"
             aria-labelledby="monitoring-snapshot-title"
-            className="bg-white dark:bg-slate-900 rounded-2xl max-w-3xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[calc(100dvh-1.5rem)] flex flex-col"
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[calc(100dvh-1.5rem)] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -939,10 +1214,10 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
                   id="monitoring-snapshot-title"
                   className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate"
                 >
-                  Laporan Gambar Jam Masuk Hari Ini (PNG)
+                  Unduh Gambar Tabel Jam Masuk
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {snapshotModal.filterLabel} · {snapshotModal.rowCount} karyawan ·{' '}
+                  {snapshotModal.regionLabel} · {snapshotModal.rowCount} karyawan ·{' '}
                   {snapshotModal.tanggal} · {snapshotModal.serverTimeWib} WIB
                 </p>
               </div>
@@ -950,139 +1225,116 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
                 type="button"
                 onClick={closeSnapshotModal}
                 className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-                aria-label="Tutup pratinjau laporan jam masuk"
+                aria-label="Tutup jendela unduh gambar jam masuk"
               >
                 <X className="w-5 h-5 text-slate-500 dark:text-slate-400" />
               </button>
             </div>
 
-            {/* Quick Office & Scope Selector right inside Snapshot Modal */}
-            <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Kantor Snapshot:
+            {/* Wilayah Operasional Picker (Separate PNG per Operational Region) */}
+            <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Pilih Wilayah Operasional
                 </span>
-                <select
-                  value={snapshotModal.selectedOfficeId}
-                  disabled={generatingPng}
-                  onChange={(e) => void handleSwitchSnapshotOffice(e.target.value)}
-                  aria-label="Pilih kantor untuk snapshot PNG"
-                  className="h-8 px-2.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
-                >
-                  <option value="">Semua Kantor ({snapshotModal.totalAllCount})</option>
-                  {offices.map((o) => (
-                    <option key={o.id} value={String(o.id)}>
-                      {o.nama.split('(')[0].trim()}
-                    </option>
-                  ))}
-                </select>
+                {modalOfficesForRegion.length > 1 && (
+                  <select
+                    value={snapshotModal.selectedOfficeId}
+                    disabled={generatingPng}
+                    onChange={(e) => void handleSwitchSnapshotOffice(e.target.value)}
+                    aria-label="Filter kantor dalam wilayah"
+                    className="h-8 px-2.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200"
+                  >
+                    <option value="">Semua Kantor di Wilayah Ini</option>
+                    {modalOfficesForRegion.map((o) => (
+                      <option key={o.id} value={String(o.id)}>
+                        {shortOfficeName(o.nama)}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
-              {hasActiveFilter && !snapshotModal.selectedOfficeId && (
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {regionOptions.map((reg) => {
+                  const active = snapshotModal.regionKey === reg.key;
+                  return (
+                    <button
+                      key={reg.key}
+                      type="button"
+                      disabled={generatingPng}
+                      onClick={() => void handleSwitchSnapshotRegion(reg.key)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 disabled:opacity-55 ${
+                        active
+                          ? 'bg-[#c0392b] text-white border-[#c0392b] shadow-xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand-400'
+                      }`}
+                    >
+                      <span>{reg.name}</span>
+                      <span
+                        className={`font-mono text-[10px] ${
+                          active ? 'text-white/90' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {reg.total}
+                      </span>
+                    </button>
+                  );
+                })}
+                {regionOptions.length > 1 && (
                   <button
                     type="button"
                     disabled={generatingPng}
-                    onClick={() => void handleSwitchSnapshotScope('all')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                      snapshotModal.scope === 'all'
-                        ? 'bg-[#c0392b] text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    onClick={() => void handleSwitchSnapshotRegion('')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 disabled:opacity-55 ${
+                      snapshotModal.regionKey === ''
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                     }`}
                   >
-                    Semua ({snapshotModal.totalAllCount})
+                    <span>Semua Wilayah</span>
+                    <span className="font-mono text-[10px] opacity-80">{workforce.length}</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={generatingPng}
-                    onClick={() => void handleSwitchSnapshotScope('filtered')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                      snapshotModal.scope === 'filtered'
-                        ? 'bg-[#c0392b] text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Filter Tabel ({snapshotModal.totalFilteredCount})
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Body: Scrollable Full-Width PNG Preview + Ready-to-Share Caption */}
-            <div className="min-h-0 overflow-y-auto overscroll-contain p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-              <div className="md:col-span-7 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Pratinjau PNG ({snapshotModal.rowCount} Karyawan)
-                  </p>
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                    Gulir untuk cek semua nama
-                  </span>
-                </div>
-                <div className="rounded-xl overflow-y-auto overscroll-contain max-h-[58dvh] border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950 shadow-sm">
-                  <img
-                    src={snapshotModal.previewUrl}
-                    alt={`Laporan jam masuk ${snapshotModal.tanggal}`}
-                    className="w-full h-auto block"
-                  />
-                </div>
-              </div>
-
-              <div className="md:col-span-5 space-y-2.5 flex flex-col">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Caption Laporan Pagi
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCaption()}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                      captionCopied
-                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {captionCopied ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Tersalin
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Salin
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <textarea
-                  readOnly
-                  value={snapshotModal.caption}
-                  rows={13}
-                  aria-label="Caption laporan jam masuk harian"
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs leading-relaxed text-slate-800 dark:text-slate-100 font-mono resize-none focus:outline-none focus:border-brand-500"
-                />
-
-                {modalNotice && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-start gap-2"
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>{modalNotice}</span>
-                  </div>
                 )}
               </div>
             </div>
 
-            {/* Footer Actions */}
+            {/* Body: Pure Table Image Preview ONLY (No Caption) */}
+            <div className="min-h-0 overflow-y-auto overscroll-contain p-4 space-y-3">
+              <div className="relative rounded-xl overflow-y-auto overscroll-contain max-h-[60dvh] border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950 shadow-sm">
+                {generatingPng && (
+                  <div className="absolute inset-0 z-10 bg-white/75 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#c0392b]" />
+                    Memperbarui gambar tabel...
+                  </div>
+                )}
+                <img
+                  src={snapshotModal.previewUrl}
+                  alt={`Tabel jam masuk ${snapshotModal.regionLabel} ${snapshotModal.tanggal}`}
+                  className="w-full h-auto block"
+                />
+              </div>
+
+              {modalNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-start gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{modalNotice}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Footer Actions: Table Image ONLY (No Caption Buttons) */}
             <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-end gap-2 shrink-0">
               {supportsImageCopy && (
                 <button
                   type="button"
+                  disabled={generatingPng}
                   onClick={() => void handleCopySnapshotImage()}
-                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-55"
                 >
                   {imageCopied ? (
                     <Check className="w-4 h-4 text-emerald-600" />
@@ -1092,62 +1344,30 @@ export function AdminDashboardTab({ onNavigateApproval }: { onNavigateApproval: 
                   {imageCopied ? 'Gambar Tersalin' : 'Salin Gambar'}
                 </button>
               )}
-              {snapshotModal.canNativeShareFiles ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleDownloadOnly}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Download className="w-4 h-4" />
-                    Unduh PNG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCaption()}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                  >
-                    {captionCopied ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                    {captionCopied ? 'Caption Tersalin' : 'Salin Caption'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={nativeShareBusy}
-                    onClick={() => void handleNativeShare()}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#c0392b] hover:bg-[#a93226] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
-                  >
-                    {nativeShareBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Share2 className="w-4 h-4" />
-                    )}
-                    Bagikan PNG & Caption
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleDownloadOnly}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Download className="w-4 h-4" />
-                    Unduh PNG Saja
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadAndCopy()}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#c0392b] hover:bg-[#a93226] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-sm"
-                  >
-                    <Download className="w-4 h-4" />
-                    Unduh PNG & Salin Caption
-                  </button>
-                </>
+              {snapshotModal.canNativeShareFiles && (
+                <button
+                  type="button"
+                  disabled={nativeShareBusy || generatingPng}
+                  onClick={() => void handleShareImageOnly()}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-55"
+                >
+                  {nativeShareBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Share2 className="w-4 h-4" />
+                  )}
+                  Bagikan Gambar
+                </button>
               )}
+              <button
+                type="button"
+                disabled={generatingPng}
+                onClick={handleDownloadImageOnly}
+                className="min-h-[42px] px-4 rounded-xl bg-[#c0392b] hover:bg-[#a93226] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-sm disabled:opacity-55 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                Unduh Gambar (PNG)
+              </button>
             </div>
           </div>
         </div>
