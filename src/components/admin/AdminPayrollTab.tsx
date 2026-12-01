@@ -441,38 +441,43 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
     }
   };
 
-  // Aggregated monthly KPI metrics
+  // Headcount & period metrics (never sum attendance days across different employees)
   const metrics = useMemo(() => {
     const totalEmployees = summaries.length;
-    const totalMasuk = summaries.reduce((acc, s) => acc + s.hariMasuk, 0);
-    const totalTidakHadir = summaries.reduce((acc, s) => acc + s.tidakHadir, 0);
+    const workingDaysInPeriod = summaries.reduce(
+      (maxDays, s) => Math.max(maxDays, s.rincian.hariKerja),
+      0
+    );
     const totalOverrides = summaries.reduce((acc, s) => acc + s.rincian.totalOverride, 0);
     const totalOverrideMasuk = summaries.reduce((acc, s) => acc + s.rincian.overrideMasuk, 0);
     const totalOverrideTidakMasuk = summaries.reduce(
       (acc, s) => acc + s.rincian.overrideTidakMasuk,
       0
     );
-    const totalAbsensi = summaries.reduce((acc, s) => acc + s.rincian.hadirAbsensi, 0);
-    const totalLiburOffPaid = summaries.reduce(
-      (acc, s) => acc + s.rincian.liburDihitungMasuk + s.rincian.offDihitungMasuk,
-      0
-    );
     const employeesWithAbsence = summaries.filter((s) => s.tidakHadir > 0).length;
-    const avgMasuk = totalEmployees > 0 ? totalMasuk / totalEmployees : 0;
+    const fullAttendanceEmployees = totalEmployees - employeesWithAbsence;
+
+    const sampleDays = summaries.find((s) => s.days.length > 0)?.days ?? [];
+    const firstDate = sampleDays[0]?.tanggal || '';
+    const lastDate = sampleDays[sampleDays.length - 1]?.tanggal || '';
+    const dateRangeLabel =
+      firstDate && lastDate
+        ? firstDate === lastDate
+          ? formatShortDate(firstDate)
+          : `${formatShortDate(firstDate)} – ${formatShortDate(lastDate)}`
+        : formatBulanLabel(bulan);
 
     return {
       totalEmployees,
-      totalMasuk,
-      totalTidakHadir,
+      workingDaysInPeriod,
+      fullAttendanceEmployees,
+      employeesWithAbsence,
       totalOverrides,
       totalOverrideMasuk,
       totalOverrideTidakMasuk,
-      totalAbsensi,
-      totalLiburOffPaid,
-      employeesWithAbsence,
-      avgMasuk,
+      dateRangeLabel,
     };
-  }, [summaries]);
+  }, [summaries, bulan]);
 
   // Index all employee days by date (YYYY-MM-DD) for instant calendar & daily history inspection
   const dailyIndex = useMemo(() => {
@@ -867,7 +872,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
               <StatusBadge status={period?.status === 'CLOSED' ? 'CLOSED' : 'OPEN'} />
             </div>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Lihat akumulasi total <strong>Hari Masuk</strong> dari seluruh karyawan untuk dasar
+              Lihat total <strong>Hari Masuk</strong> masing-masing karyawan untuk dasar
               penggajian bulan <strong>{formatBulanLabel(bulan)}</strong>, cek riwayat absen per
               tanggal di kalender, dan lakukan koreksi override bila diperlukan.
             </p>
@@ -1029,69 +1034,61 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
         </div>
       )}
 
-      {/* 4 Accumulation-First KPI Cards */}
+      {/* 4 Headcount & Period KPI Cards (no misleading cross-employee day summation) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-        {/* Highlighted Primary Output: Total Accumulated Hari Masuk */}
+        {/* Total Karyawan */}
         <div className="bg-navy-900 dark:bg-slate-900 border border-navy-800 dark:border-brand-700/60 text-white rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] uppercase tracking-wider text-brand-200 font-semibold">
-              Akumulasi Hari Masuk
+              Total Karyawan
             </p>
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Users className="w-4 h-4 text-brand-300 shrink-0" />
           </div>
           <div className="mt-2">
             <p className="font-mono text-2xl sm:text-3xl font-bold tabular-nums">
-              {metrics.totalMasuk}{' '}
-              <span className="text-sm font-sans font-medium text-slate-300">hari</span>
-            </p>
-            <p className="text-[11px] text-slate-300 mt-1">
-              Rata-rata{' '}
-              <strong className="font-mono text-white">{metrics.avgMasuk.toFixed(1)}</strong>{' '}
-              hari/karyawan · Absen {metrics.totalAbsensi} · Libur/Off {metrics.totalLiburOffPaid}
-            </p>
-          </div>
-        </div>
-
-        {/* Total Karyawan */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-              Total Karyawan
-            </p>
-            <Users className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
-          </div>
-          <div className="mt-2">
-            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {metrics.totalEmployees}{' '}
-              <span className="text-sm font-sans font-medium text-slate-500 dark:text-slate-400">
-                orang
-              </span>
+              <span className="text-sm font-sans font-medium text-slate-300">orang</span>
             </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+            <p className="text-[11px] text-slate-300 mt-1 truncate">
               Cakupan: {activeScopeLabel}
             </p>
           </div>
         </div>
 
-        {/* Total Tidak Hadir */}
+        {/* Hari Kerja Tercatat pada Periode */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-              Total Tidak Hadir
+              Hari Kerja Tercatat
             </p>
-            <XCircle className="w-4 h-4 text-red-500 shrink-0" />
+            <CalendarDays className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
           </div>
           <div className="mt-2">
-            <p
-              className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums ${
-                metrics.totalTidakHadir > 0
-                  ? 'text-red-700 dark:text-red-400'
-                  : 'text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              {metrics.totalTidakHadir}{' '}
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+              {metrics.workingDaysInPeriod}{' '}
               <span className="text-sm font-sans font-medium text-slate-500 dark:text-slate-400">
                 hari
+              </span>
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              Data: {metrics.dateRangeLabel}
+            </p>
+          </div>
+        </div>
+
+        {/* Karyawan Hadir Penuh (0 Tidak Hadir) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
+              Hadir Penuh (0 Alpa)
+            </p>
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          </div>
+          <div className="mt-2">
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {metrics.fullAttendanceEmployees}{' '}
+              <span className="text-sm font-sans font-medium text-slate-500 dark:text-slate-400">
+                orang
               </span>
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
@@ -2106,15 +2103,21 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                   </strong>
                 </p>
                 <p>
-                  Akumulasi Hari Masuk:{' '}
-                  <strong className="text-emerald-700 dark:text-emerald-400">
-                    {metrics.totalMasuk} hari
+                  Hari Kerja Tercatat:{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {metrics.workingDaysInPeriod} hari ({metrics.dateRangeLabel})
                   </strong>
                 </p>
                 <p>
-                  Total Tidak Hadir:{' '}
+                  Hadir Penuh (0 Alpa):{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {metrics.fullAttendanceEmployees} orang
+                  </strong>
+                </p>
+                <p>
+                  Memiliki Tidak Hadir:{' '}
                   <strong className="text-red-700 dark:text-red-400">
-                    {metrics.totalTidakHadir} hari
+                    {metrics.employeesWithAbsence} orang
                   </strong>
                 </p>
                 <p>

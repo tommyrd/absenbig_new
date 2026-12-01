@@ -96,13 +96,12 @@ export async function exportPayrollToImage(
   ctx.font = '500 14px "DM Sans", sans-serif';
   ctx.fillText(`Periode Bulan: ${bulan}   ·   Total Karyawan: ${items.length} orang   ·   Sumber: Server BIGNET`, 32, 76);
 
-  const totalMasuk = items.reduce((a, b) => a + b.hariMasuk, 0);
-  const totalTidakHadir = items.reduce((a, b) => a + b.tidakHadir, 0);
-  const avgMasuk = items.length > 0 ? (totalMasuk / items.length).toFixed(1).replace('.', ',') : '0,0';
+  const employeesWithAbsence = items.filter((b) => b.tidakHadir > 0).length;
+  const fullAttendance = items.length - employeesWithAbsence;
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 15px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(`AKUMULASI MASUK: ${totalMasuk} hari (Rata-rata ${avgMasuk}/org)  |  TDK HADIR: ${totalTidakHadir}`, width - 32, 62);
+  ctx.fillText(`HADIR PENUH: ${fullAttendance}/${items.length} ORG  |  ADA TDK HADIR: ${employeesWithAbsence} ORG`, width - 32, 62);
   ctx.textAlign = 'left';
 
   // Table Header

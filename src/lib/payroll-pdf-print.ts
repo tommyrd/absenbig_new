@@ -55,10 +55,6 @@ function formatShortDateId(ymd: string): string {
   return `${d} ${MONTHS_SHORT_ID[m - 1]} ${yearStr}`;
 }
 
-function formatDecimalId(val: number): string {
-  return val.toFixed(1).replace('.', ',');
-}
-
 export interface PayrollPrintOptions {
   bulan: string;
   summaries: MonthlySummary[];
@@ -71,7 +67,8 @@ export interface PayrollPrintOptions {
 
 /**
  * Generates an official, signature-ready printable / Save-as-PDF payroll report
- * rendered inside a hidden iframe (no window.open / popup blockers).
+ * focused strictly on each individual employee's Total Hari Masuk (without summing
+ * attendance days across different employees).
  */
 export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
   const {
@@ -93,7 +90,7 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
   const printedTime = getServerWibTimeString();
   const monthLabel = formatMonthLabelId(bulan);
 
-  // Determine exact evaluated date coverage from resolved days (avoid misreading mid-month data as full month)
+  // Exact evaluated date range from resolved days
   const sampleDays = summaries.find((s) => s.days.length > 0)?.days ?? [];
   const firstEvaluatedDate = sampleDays[0]?.tanggal || `${bulan}-01`;
   const lastEvaluatedDate = sampleDays[sampleDays.length - 1]?.tanggal || printedDate;
@@ -102,19 +99,14 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       ? formatShortDateId(firstEvaluatedDate)
       : `${formatShortDateId(firstEvaluatedDate)} s/d ${formatShortDateId(lastEvaluatedDate)}`;
 
+  // Headcount & period metrics ONLY (never sum days across employees)
   const employeeCount = summaries.length;
-  const totalMasuk = summaries.reduce((acc, s) => acc + s.hariMasuk, 0);
-  const totalTidakHadir = summaries.reduce((acc, s) => acc + s.tidakHadir, 0);
-  const employeesWithAbsence = summaries.filter((s) => s.tidakHadir > 0).length;
-  const avgMasukPerEmployee = employeeCount > 0 ? totalMasuk / employeeCount : 0;
-
-  const totalHadirAbsensi = summaries.reduce((acc, s) => acc + s.rincian.hadirAbsensi, 0);
-  const totalLibur = summaries.reduce((acc, s) => acc + s.rincian.liburDihitungMasuk, 0);
-  const totalOff = summaries.reduce((acc, s) => acc + s.rincian.offDihitungMasuk, 0);
-  const totalIsc = summaries.reduce(
-    (acc, s) => acc + s.rincian.izin + s.rincian.sakit + s.rincian.cuti,
+  const workingDaysInPeriod = summaries.reduce(
+    (maxDays, s) => Math.max(maxDays, s.rincian.hariKerja),
     0
   );
+  const employeesWithAbsence = summaries.filter((s) => s.tidakHadir > 0).length;
+  const fullAttendanceCount = employeeCount - employeesWithAbsence;
   const totalOverride = summaries.reduce((acc, s) => acc + s.rincian.totalOverride, 0);
 
   const isClosed = period?.status === 'CLOSED';
@@ -149,38 +141,21 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
     })
     .join('');
 
-  // IMPORTANT: Place grand total row inside <tbody> (NOT <tfoot>) so it ONLY prints once
-  // at the very end of the full employee list and never repeats misleadingly on Page 1.
-  const grandTotalRowHtml = `
-    <tr class="total-row">
-      <td colspan="3">
-        <strong>AKUMULASI SELURUH KARYAWAN (${employeeCount} ORANG)</strong><br/>
-        <span class="sub">Rata-rata ${formatDecimalId(avgMasukPerEmployee)} hari masuk per karyawan · Cakupan ${escapeHtml(dateCoverageLabel)}</span>
-      </td>
-      <td class="r masuk-total"><strong class="green">${totalMasuk} hari</strong></td>
-      <td class="r ${totalTidakHadir > 0 ? 'bold red' : 'muted'}">${totalTidakHadir > 0 ? `${totalTidakHadir} hari` : '0'}</td>
-      <td class="r bold">${totalHadirAbsensi}</td>
-      <td class="r bold">${totalLibur}</td>
-      <td class="r bold">${totalOff}</td>
-      <td class="r bold">${totalIsc}</td>
-      <td class="c bold ${totalOverride > 0 ? 'amber' : ''}">${totalOverride > 0 ? `${totalOverride}x` : '0'}</td>
-    </tr>`;
-
   const statusNoticeHtml = isClosed
     ? `<div class="notice notice-closed">
-        <strong>Status Final (CLOSED):</strong> Rekap periode ${escapeHtml(monthLabel)} telah dikunci${
+        <strong>Status Final (CLOSED):</strong> Rekap total hari masuk masing-masing karyawan periode <strong>${escapeHtml(monthLabel)}</strong> telah dikunci${
           period?.ditutup_oleh_nama ? ` oleh <strong>${escapeHtml(period.ditutup_oleh_nama)}</strong>` : ''
         }${closedAtLabel ? ` pada ${escapeHtml(closedAtLabel)}` : ''}. Siap digunakan sebagai dasar penggajian.
       </div>`
     : `<div class="notice notice-open">
-        <strong>Periode Masih Berjalan (OPEN):</strong> Angka di bawah adalah akumulasi sementara dari tanggal <strong>${escapeHtml(dateCoverageLabel)}</strong> dan masih dapat berubah sampai akhir bulan / periode ditutup (CLOSED).
+        <strong>Periode Masih Berjalan (OPEN):</strong> Total hari masuk tiap karyawan di bawah adalah hitungan sementara untuk tanggal <strong>${escapeHtml(dateCoverageLabel)}</strong> dan masih dapat bertambah sampai akhir bulan / periode ditutup (CLOSED).
       </div>`;
 
   const html = `<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <title>Rekap Total Hari Masuk Payroll — ${escapeHtml(monthLabel)} — ${escapeHtml(appName)}</title>
+  <title>Rekap Total Hari Masuk per Karyawan — ${escapeHtml(monthLabel)} — ${escapeHtml(appName)}</title>
   <style>
     @page { size: A4 portrait; margin: 13mm 11mm; }
     * { box-sizing: border-box; }
@@ -379,24 +354,26 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       font-size: 11px;
       white-space: nowrap;
     }
-    tr.total-row td {
-      background: #f1f5f9 !important;
-      border-top: 2px solid #475569;
-      border-bottom: 2px solid #475569;
-      padding: 7px 6px;
-    }
-    tr.total-row td.masuk-total {
-      background: #d1fae5 !important;
-      border-left: 2px solid #10b981;
-      border-right: 2px solid #10b981;
-      font-size: 11.5px;
-      white-space: nowrap;
-    }
     .c { text-align: center; }
     .r { text-align: right; font-variant-numeric: tabular-nums; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; white-space: nowrap; }
     .bold { font-weight: 700; }
     .sub { font-size: 8.8px; color: #64748b; }
+    .summary-strip {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 9.5px;
+      color: #1e293b;
+      margin-bottom: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
     .legend-box {
       background: #f8fafc;
       border: 1px solid #e2e8f0;
@@ -463,7 +440,7 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
 
   <div class="title-bar">
     <div>
-      <h2>LAPORAN REKAP TOTAL HARI MASUK &amp; PAYROLL BULANAN</h2>
+      <h2>REKAP TOTAL HARI MASUK PER KARYAWAN</h2>
       <p>
         Periode: <strong>${escapeHtml(monthLabel)}</strong>
         · Cakupan Data: <strong>${escapeHtml(dateCoverageLabel)}</strong>
@@ -484,24 +461,20 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       <strong>${employeeCount} orang</strong>
       <span class="kpi-sub">${escapeHtml(officeLabel)}</span>
     </div>
+    <div class="kpi">
+      <span class="kpi-label">Hari Kerja Tercatat</span>
+      <strong>${workingDaysInPeriod} hari</strong>
+      <span class="kpi-sub">${escapeHtml(dateCoverageLabel)}</span>
+    </div>
     <div class="kpi kpi-primary">
-      <span class="kpi-label">Akumulasi Hari Masuk</span>
-      <strong class="green">${totalMasuk} hari</strong>
-      <span class="kpi-sub">Gabungan ${employeeCount} org · Rata-rata ${formatDecimalId(avgMasukPerEmployee)} hari/org</span>
+      <span class="kpi-label">Hadir Penuh (0 Alpa)</span>
+      <strong class="green">${fullAttendanceCount} orang</strong>
+      <span class="kpi-sub">dari ${employeeCount} karyawan tanpa tidak hadir</span>
     </div>
     <div class="kpi">
-      <span class="kpi-label">Akumulasi Tidak Hadir</span>
-      <strong class="${totalTidakHadir > 0 ? 'red' : ''}">${totalTidakHadir} hari</strong>
-      <span class="kpi-sub">${
-        employeesWithAbsence > 0
-          ? `${employeesWithAbsence} karyawan memiliki catatan tidak hadir`
-          : 'Nihil catatan tidak hadir'
-      }</span>
-    </div>
-    <div class="kpi">
-      <span class="kpi-label">Koreksi Override</span>
-      <strong class="${totalOverride > 0 ? 'amber' : ''}">${totalOverride} kasus</strong>
-      <span class="kpi-sub">Penyesuaian manual admin (Audit Trail)</span>
+      <span class="kpi-label">Ada Tidak Hadir / Override</span>
+      <strong class="${employeesWithAbsence > 0 ? 'red' : ''}">${employeesWithAbsence} orang</strong>
+      <span class="kpi-sub">${totalOverride > 0 ? `${totalOverride} kasus koreksi override` : '0 koreksi override'}</span>
     </div>
   </div>
 
@@ -511,9 +484,9 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
         <th class="c th-brand" style="width:26px;">No</th>
         <th class="th-brand" style="width:66px;">NIK</th>
         <th class="th-brand">Nama Karyawan &amp; Penempatan</th>
-        <th class="r th-masuk" style="width:76px;">
+        <th class="r th-masuk" style="width:78px;">
           Total Hari<br/>Masuk
-          <span class="th-sub">Dihitung Gaji</span>
+          <span class="th-sub">Per Karyawan</span>
         </th>
         <th class="r th-brand" style="width:62px;">
           Tidak<br/>Hadir
@@ -543,20 +516,26 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
     </thead>
     <tbody>
       ${rowsHtml}
-      ${grandTotalRowHtml}
     </tbody>
   </table>
 
+  <div class="summary-strip">
+    <span><strong>Ringkasan Daftar:</strong> ${employeeCount} Karyawan</span>
+    <span>Hadir Penuh (0 Tidak Hadir): <strong class="green">${fullAttendanceCount} orang</strong></span>
+    <span>Memiliki Tidak Hadir: <strong class="${employeesWithAbsence > 0 ? 'red' : ''}">${employeesWithAbsence} orang</strong></span>
+    <span>Koreksi Override: <strong class="${totalOverride > 0 ? 'amber' : ''}">${totalOverride} kasus</strong></span>
+  </div>
+
   <div class="legend-box">
     <p>
-      <strong>Rumus Total Hari Masuk per Karyawan:</strong>
+      <strong>Rumus Total Hari Masuk (masing-masing karyawan):</strong>
       Hadir (Absensi Harian) + Libur Dibayar + Off Pengganti + Izin/Sakit/Cuti yang dihitung masuk ± Koreksi Override Admin.
     </p>
     <p>
       <strong>Keterangan Kolom:</strong>
-      <strong>Total Hari Masuk</strong> = jumlah akhir hari masuk karyawan untuk dasar payroll ·
-      <strong>Hadir</strong> = hadir melalui absensi sesi ·
-      <strong>Libur</strong> = hari libur nasional/perusahaan yang dibayar ·
+      <strong>Total Hari Masuk</strong> = total hari masuk masing-masing karyawan untuk dasar payroll ·
+      <strong>Hadir</strong> = hadir via absensi harian ·
+      <strong>Libur</strong> = hari libur yang dibayar ·
       <strong>Off</strong> = hak Off Pengganti dari kerja khusus ·
       <strong>I/S/C</strong> = Izin / Sakit / Cuti disetujui ·
       <strong>Ovr</strong> = koreksi manual payroll oleh Admin.
