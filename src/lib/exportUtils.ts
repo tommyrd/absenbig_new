@@ -10,8 +10,9 @@ export async function exportPayrollToExcel(bulan: string, items: MonthlySummary[
     'Nama Karyawan': s.karyawanNama,
     Kantor: s.kantorNama,
     'Bidang Kerja': s.bidangNama,
-    'HARI MASUK': s.hariMasuk,
+    'TOTAL HARI MASUK': s.hariMasuk,
     'TIDAK HADIR': s.tidakHadir,
+    'Hadir (Absensi)': s.rincian.hadirAbsensi,
     'Hari Kerja': s.rincian.hariKerja,
     'Hari Libur': s.rincian.hariLibur,
     'Libur Dibayar': s.rincian.liburDihitungMasuk,
@@ -32,8 +33,9 @@ export async function exportPayrollToExcel(bulan: string, items: MonthlySummary[
     { wch: 24 },
     { wch: 26 },
     { wch: 24 },
+    { wch: 17 },
     { wch: 13 },
-    { wch: 13 },
+    { wch: 15 },
     { wch: 11 },
     { wch: 11 },
     { wch: 14 },
@@ -88,18 +90,19 @@ export async function exportPayrollToImage(
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('ABSENSI BIGNET — REKAP KEHADIRAN PAYROLL', 32, 46);
+  ctx.fillText('ABSENSI BIGNET — REKAP TOTAL HARI MASUK PAYROLL', 32, 46);
 
   ctx.fillStyle = '#fad2ce';
   ctx.font = '500 14px "DM Sans", sans-serif';
-  ctx.fillText(`Periode Bulan: ${bulan}   ·   Total Karyawan: ${items.length}   ·   Sumber: Server BIGNET`, 32, 76);
+  ctx.fillText(`Periode Bulan: ${bulan}   ·   Total Karyawan: ${items.length} orang   ·   Sumber: Server BIGNET`, 32, 76);
 
   const totalMasuk = items.reduce((a, b) => a + b.hariMasuk, 0);
   const totalTidakHadir = items.reduce((a, b) => a + b.tidakHadir, 0);
+  const avgMasuk = items.length > 0 ? (totalMasuk / items.length).toFixed(1).replace('.', ',') : '0,0';
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 16px "JetBrains Mono", monospace';
+  ctx.font = 'bold 15px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(`TOTAL HARI MASUK: ${totalMasuk}   |   TIDAK HADIR: ${totalTidakHadir}`, width - 32, 62);
+  ctx.fillText(`AKUMULASI MASUK: ${totalMasuk} hari (Rata-rata ${avgMasuk}/org)  |  TDK HADIR: ${totalTidakHadir}`, width - 32, 62);
   ctx.textAlign = 'left';
 
   // Table Header

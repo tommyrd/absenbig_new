@@ -4622,9 +4622,60 @@ export function registerApiRoutes(app: Express) {
     res.json({ items });
   });
 
+  const parseStrictIsoDate = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+    const [y, m, d] = trimmed.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (
+      dt.getUTCFullYear() !== y ||
+      dt.getUTCMonth() + 1 !== m ||
+      dt.getUTCDate() !== d
+    ) {
+      return null;
+    }
+    return trimmed;
+  };
+
+  const expandIsoDateRange = (startIso: string, endIso: string, maxDays = 31): string[] | { error: string } => {
+    const [sy, sm, sd] = startIso.split('-').map(Number);
+    const [ey, em, ed] = endIso.split('-').map(Number);
+    const startMs = Date.UTC(sy, sm - 1, sd);
+    const endMs = Date.UTC(ey, em - 1, ed);
+    if (endMs < startMs) {
+      return { error: 'Tanggal akhir harus sama atau setelah tanggal mulai.' };
+    }
+    const dayCount = Math.floor((endMs - startMs) / 86_400_000) + 1;
+    if (dayCount > maxDays) {
+      return { error: `Rentang hari libur maksimal ${maxDays} hari dalam sekali simpan.` };
+    }
+    const dates: string[] = [];
+    for (let i = 0; i < dayCount; i++) {
+      const cur = new Date(startMs + i * 86_400_000);
+      const y = cur.getUTCFullYear();
+      const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(cur.getUTCDate()).padStart(2, '0');
+      dates.push(`${y}-${m}-${d}`);
+    }
+    return dates;
+  };
+
   app.post('/api/v1/holidays', requireRole('ADMIN', 'SUPERADMIN'), (req: AuthenticatedRequest, res: Response) => {
-    const { tanggal, nama, kantor_id, target_scope, karyawan_ids, dihitung_masuk, keterangan } = req.body as {
-      tanggal: string;
+    const {
+      tanggal,
+      tanggal_mulai,
+      tanggal_akhir,
+      nama,
+      kantor_id,
+      target_scope,
+      karyawan_ids,
+      dihitung_masuk,
+      keterangan,
+    } = req.body as {
+      tanggal?: string;
+      tanggal_mulai?: string;
+      tanggal_akhir?: string;
       nama: string;
       kantor_id?: number | null;
       target_scope?: 'ALL' | 'KANTOR' | 'KARYAWAN';
@@ -4632,8 +4683,23 @@ export function registerApiRoutes(app: Express) {
       dihitung_masuk: boolean;
       keterangan?: string;
     };
-    if (!tanggal || !nama?.trim()) {
-      res.status(400).json({ error: 'Tanggal dan nama hari libur wajib diisi.' });
+
+    const startIso = parseStrictIsoDate(tanggal_mulai || tanggal);
+    if (!startIso || !nama?.trim()) {
+      res.status(400).json({ error: 'Tanggal dan nama hari libur wajib diisi dengan format yang valid.' });
+      return;
+    }
+
+    const rawEnd = typeof tanggal_akhir === 'string' && tanggal_akhir.trim() ? tanggal_akhir.trim() : startIso;
+    const endIso = parseStrictIsoDate(rawEnd);
+    if (!endIso) {
+      res.status(400).json({ error: 'Format tanggal akhir tidak valid.' });
+      return;
+    }
+
+    const expanded = expandIsoDateRange(startIso, endIso, 31);
+    if (!Array.isArray(expanded)) {
+      res.status(400).json({ error: expanded.error });
       return;
     }
 
@@ -4671,16 +4737,20 @@ export function registerApiRoutes(app: Express) {
     }
 
     const nowIso = getWibIsoString();
-    let newId = 0;
+    const createdIds: number[] = [];
     db.exec('BEGIN IMMEDIATE');
     try {
-      const info = db
-        .prepare(
-          `INSERT INTO hari_libur (tanggal, nama, kantor_id, target_scope, dihitung_masuk, keterangan, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          tanggal,
+      const insertHoliday = db.prepare(
+        `INSERT INTO hari_libur (tanggal, nama, kantor_id, target_scope, dihitung_masuk, keterangan, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertLink = db.prepare(
+        `INSERT OR IGNORE INTO hari_libur_karyawan (hari_libur_id, karyawan_id) VALUES (?, ?)`
+      );
+
+      for (const tgl of expanded) {
+        const info = insertHoliday.run(
+          tgl,
           nama.trim(),
           finalKantorId,
           resolvedScope,
@@ -4689,34 +4759,33 @@ export function registerApiRoutes(app: Express) {
           req.authUser!.id,
           nowIso
         );
-      newId = Number(info.lastInsertRowid);
+        const newId = Number(info.lastInsertRowid);
+        createdIds.push(newId);
 
-      if (resolvedScope === 'KARYAWAN') {
-        const insertLink = db.prepare(
-          `INSERT OR IGNORE INTO hari_libur_karyawan (hari_libur_id, karyawan_id) VALUES (?, ?)`
-        );
-        for (const empId of normalizedEmpIds) {
-          insertLink.run(newId, empId);
+        if (resolvedScope === 'KARYAWAN') {
+          for (const empId of normalizedEmpIds) {
+            insertLink.run(newId, empId);
+          }
         }
-      }
 
-      writeAuditLog(db, {
-        actor: req.authUser!,
-        req,
-        modul: 'KALENDER_LIBUR',
-        aksi: 'CREATE_HOLIDAY',
-        targetEntity: 'hari_libur',
-        targetId: newId,
-        tanggalTerdampak: tanggal,
-        after: {
-          tanggal,
-          nama: nama.trim(),
-          target_scope: resolvedScope,
-          kantor_id: finalKantorId,
-          karyawan_ids: resolvedScope === 'KARYAWAN' ? normalizedEmpIds : [],
-          dihitung_masuk: Boolean(dihitung_masuk),
-        },
-      });
+        writeAuditLog(db, {
+          actor: req.authUser!,
+          req,
+          modul: 'KALENDER_LIBUR',
+          aksi: 'CREATE_HOLIDAY',
+          targetEntity: 'hari_libur',
+          targetId: newId,
+          tanggalTerdampak: tgl,
+          after: {
+            tanggal: tgl,
+            nama: nama.trim(),
+            target_scope: resolvedScope,
+            kantor_id: finalKantorId,
+            karyawan_ids: resolvedScope === 'KARYAWAN' ? normalizedEmpIds : [],
+            dihitung_masuk: Boolean(dihitung_masuk),
+          },
+        });
+      }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -4728,7 +4797,141 @@ export function registerApiRoutes(app: Express) {
     }
 
     broadcastWorkforceUpdate('HOLIDAY_CREATED');
-    res.status(201).json({ id: newId });
+    res.status(201).json({ id: createdIds[0], ids: createdIds, count: createdIds.length });
+  });
+
+  app.put('/api/v1/holidays/:id', requireRole('ADMIN', 'SUPERADMIN'), (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID hari libur tidak valid.' });
+      return;
+    }
+
+    const before = db.prepare(`SELECT * FROM hari_libur WHERE id = ?`).get(id) as
+      | {
+          id: number;
+          tanggal: string;
+          nama: string;
+          kantor_id: number | null;
+          target_scope: 'ALL' | 'KANTOR' | 'KARYAWAN';
+          dihitung_masuk: number;
+          keterangan: string;
+        }
+      | undefined;
+    if (!before) {
+      res.status(404).json({ error: 'Hari libur tidak ditemukan.' });
+      return;
+    }
+
+    const beforeEmpRows = db
+      .prepare(`SELECT karyawan_id FROM hari_libur_karyawan WHERE hari_libur_id = ?`)
+      .all(id) as Array<{ karyawan_id: number }>;
+
+    const { tanggal, nama, kantor_id, target_scope, karyawan_ids, dihitung_masuk, keterangan } = req.body as {
+      tanggal?: string;
+      nama?: string;
+      kantor_id?: number | null;
+      target_scope?: 'ALL' | 'KANTOR' | 'KARYAWAN';
+      karyawan_ids?: number[];
+      dihitung_masuk?: boolean;
+      keterangan?: string;
+    };
+
+    const validDate = parseStrictIsoDate(tanggal);
+    if (!validDate || !nama?.trim()) {
+      res.status(400).json({ error: 'Tanggal dan nama hari libur wajib diisi dengan format yang valid.' });
+      return;
+    }
+
+    const normalizedEmpIds = Array.isArray(karyawan_ids)
+      ? Array.from(new Set(karyawan_ids.map((eid) => Number(eid)).filter((eid) => Number.isInteger(eid) && eid > 0)))
+      : [];
+
+    const resolvedScope: 'ALL' | 'KANTOR' | 'KARYAWAN' =
+      target_scope === 'KARYAWAN'
+        ? 'KARYAWAN'
+        : target_scope === 'KANTOR'
+        ? 'KANTOR'
+        : 'ALL';
+
+    let finalKantorId: number | null = null;
+    if (resolvedScope === 'KANTOR') {
+      const cid = Number(kantor_id);
+      const office = db.prepare(`SELECT id FROM kantor WHERE id = ?`).get(cid);
+      if (!office) {
+        res.status(400).json({ error: 'Kantor tujuan hari libur wajib dipilih.' });
+        return;
+      }
+      finalKantorId = cid;
+    } else if (resolvedScope === 'KARYAWAN') {
+      if (normalizedEmpIds.length === 0) {
+        res.status(400).json({ error: 'Pilih minimal satu karyawan untuk hari libur spesifik karyawan.' });
+        return;
+      }
+      for (const empId of normalizedEmpIds) {
+        if (!isAttendanceEligibleEmployee(empId)) {
+          res.status(400).json({ error: 'Salah satu karyawan yang dipilih tidak valid atau bukan akun karyawan absensi.' });
+          return;
+        }
+      }
+    }
+
+    const dihitungVal = dihitung_masuk ? 1 : 0;
+    const cleanName = nama.trim();
+    const cleanDesc = (keterangan || '').trim();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `UPDATE hari_libur
+         SET tanggal = ?, nama = ?, kantor_id = ?, target_scope = ?, dihitung_masuk = ?, keterangan = ?
+         WHERE id = ?`
+      ).run(validDate, cleanName, finalKantorId, resolvedScope, dihitungVal, cleanDesc, id);
+
+      db.prepare(`DELETE FROM hari_libur_karyawan WHERE hari_libur_id = ?`).run(id);
+      if (resolvedScope === 'KARYAWAN') {
+        const insertLink = db.prepare(
+          `INSERT OR IGNORE INTO hari_libur_karyawan (hari_libur_id, karyawan_id) VALUES (?, ?)`
+        );
+        for (const empId of normalizedEmpIds) {
+          insertLink.run(id, empId);
+        }
+      }
+
+      writeAuditLog(db, {
+        actor: req.authUser!,
+        req,
+        modul: 'KALENDER_LIBUR',
+        aksi: 'UPDATE_HOLIDAY',
+        targetEntity: 'hari_libur',
+        targetId: id,
+        tanggalTerdampak: validDate,
+        before: {
+          ...before,
+          karyawan_ids: beforeEmpRows.map((r) => r.karyawan_id),
+        },
+        after: {
+          tanggal: validDate,
+          nama: cleanName,
+          target_scope: resolvedScope,
+          kantor_id: finalKantorId,
+          karyawan_ids: resolvedScope === 'KARYAWAN' ? normalizedEmpIds : [],
+          dihitung_masuk: Boolean(dihitung_masuk),
+          keterangan: cleanDesc,
+        },
+      });
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      res.status(400).json({
+        error: 'Gagal memperbarui hari libur.',
+        detail: safeErrorDetail(err),
+      });
+      return;
+    }
+
+    broadcastWorkforceUpdate('HOLIDAY_UPDATED');
+    res.json({ ok: true, id });
   });
 
   app.delete('/api/v1/holidays/:id', requireRole('ADMIN', 'SUPERADMIN'), (req: AuthenticatedRequest, res: Response) => {
@@ -4784,7 +4987,7 @@ export function registerApiRoutes(app: Express) {
       }
       params.push(user.karyawan_id);
     }
-    sql += ` ORDER BY kk.tanggal DESC`;
+    sql += ` ORDER BY kk.tanggal DESC, kk.id DESC`;
     const items = db.prepare(sql).all(...params);
     res.json({ items });
   });
@@ -4792,6 +4995,7 @@ export function registerApiRoutes(app: Express) {
   app.post('/api/v1/special-work', requireRole('ADMIN', 'SUPERADMIN'), (req: AuthenticatedRequest, res: Response) => {
     const {
       karyawan_id,
+      karyawan_ids,
       tanggal,
       nama_project,
       keterangan,
@@ -4799,21 +5003,66 @@ export function registerApiRoutes(app: Express) {
       min_sesi_hadir,
       berhak_off_pengganti,
     } = req.body as {
-      karyawan_id: number;
+      karyawan_id?: number;
+      karyawan_ids?: number[];
       tanggal: string;
       nama_project: string;
-      keterangan: string;
+      keterangan?: string;
       jumlah_sesi: number;
       min_sesi_hadir: number;
       berhak_off_pengganti: boolean;
     };
 
-    if (!karyawan_id || !tanggal || !nama_project) {
-      res.status(400).json({ error: 'Karyawan, tanggal, dan nama project wajib diisi.' });
+    const rawEmpList = Array.isArray(karyawan_ids) && karyawan_ids.length > 0
+      ? karyawan_ids
+      : karyawan_id
+      ? [karyawan_id]
+      : [];
+    const targetEmpIds = Array.from(
+      new Set(rawEmpList.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+    );
+
+    const validDate = parseStrictIsoDate(tanggal);
+    if (targetEmpIds.length === 0 || !validDate || !nama_project?.trim()) {
+      res.status(400).json({ error: 'Minimal satu karyawan, tanggal, dan nama project wajib diisi.' });
       return;
     }
-    if (!isAttendanceEligibleEmployee(Number(karyawan_id))) {
-      res.status(400).json({ error: 'Penugasan kerja khusus hanya berlaku untuk akun Karyawan.' });
+    if (targetEmpIds.length > 200) {
+      res.status(400).json({ error: 'Maksimal 200 karyawan dalam satu kali penugasan.' });
+      return;
+    }
+    for (const empId of targetEmpIds) {
+      if (!isAttendanceEligibleEmployee(empId)) {
+        res.status(400).json({ error: 'Penugasan kerja khusus hanya berlaku untuk akun Karyawan aktif.' });
+        return;
+      }
+    }
+
+    // Check active/completed conflicts upfront for a clear error message naming conflicting employees
+    const conflictNames: string[] = [];
+    const checkExisting = db.prepare(
+      `SELECT kk.id, kk.status, k.nama_lengkap
+       FROM penugasan_kerja_khusus kk
+       JOIN karyawan k ON k.id = kk.karyawan_id
+       WHERE kk.karyawan_id = ? AND kk.tanggal = ?`
+    );
+    const existingByEmp = new Map<number, { id: number; status: string }>();
+    for (const empId of targetEmpIds) {
+      const existing = checkExisting.get(empId, validDate) as
+        | { id: number; status: string; nama_lengkap: string }
+        | undefined;
+      if (existing) {
+        if (existing.status !== 'DIBATALKAN') {
+          conflictNames.push(existing.nama_lengkap);
+        } else {
+          existingByEmp.set(empId, { id: existing.id, status: existing.status });
+        }
+      }
+    }
+    if (conflictNames.length > 0) {
+      res.status(400).json({
+        error: `Karyawan berikut sudah memiliki penugasan kerja khusus pada tanggal ${validDate}: ${conflictNames.join(', ')}.`,
+      });
       return;
     }
 
@@ -4821,54 +5070,90 @@ export function registerApiRoutes(app: Express) {
     const sessions = [1, 2, 3, 4].includes(Number(jumlah_sesi)) ? Number(jumlah_sesi) : 3;
     const minS = Math.max(1, Math.min(Number(min_sesi_hadir) || 1, sessions));
     const hasOffRight = berhak_off_pengganti !== false;
+    const cleanProject = nama_project.trim();
+    const cleanDesc = (keterangan || '').trim();
 
+    const expDate = new Date(`${validDate}T00:00:00Z`);
+    expDate.setUTCDate(expDate.getUTCDate() + 60);
+    const kadaluarsa = expDate.toISOString().slice(0, 10);
+
+    const createdIds: number[] = [];
     db.exec('BEGIN IMMEDIATE');
     try {
-      const info = db
-        .prepare(
-          `INSERT INTO penugasan_kerja_khusus (
-            karyawan_id, tanggal, nama_project, keterangan, jumlah_sesi, min_sesi_hadir,
-            berhak_off_pengganti, status, created_by, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'AKTIF', ?, ?)`
-        )
-        .run(
-          Number(karyawan_id),
-          tanggal,
-          nama_project.trim(),
-          (keterangan || '').trim(),
-          sessions,
-          minS,
-          hasOffRight ? 1 : 0,
-          req.authUser!.id,
-          nowIso
-        );
-      const kkId = Number(info.lastInsertRowid);
+      const insertStmt = db.prepare(
+        `INSERT INTO penugasan_kerja_khusus (
+          karyawan_id, tanggal, nama_project, keterangan, jumlah_sesi, min_sesi_hadir,
+          berhak_off_pengganti, status, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'AKTIF', ?, ?)`
+      );
+      const reactivateStmt = db.prepare(
+        `UPDATE penugasan_kerja_khusus
+         SET nama_project = ?, keterangan = ?, jumlah_sesi = ?, min_sesi_hadir = ?,
+             berhak_off_pengganti = ?, status = 'AKTIF', created_by = ?, created_at = ?
+         WHERE id = ?`
+      );
+      const insertOffStmt = db.prepare(
+        `INSERT INTO hak_off_pengganti (
+          karyawan_id, kerja_khusus_id, tanggal_kerja_sumber, nama_project, status, kadaluarsa_pada, created_at
+        ) VALUES (?, ?, ?, ?, 'TERSEDIA', ?, ?)`
+      );
 
-      if (hasOffRight) {
-        const expDate = new Date(`${tanggal}T00:00:00Z`);
-        expDate.setUTCDate(expDate.getUTCDate() + 60);
-        const kadaluarsa = expDate.toISOString().slice(0, 10);
-        db.prepare(
-          `INSERT INTO hak_off_pengganti (
-            karyawan_id, kerja_khusus_id, tanggal_kerja_sumber, nama_project, status, kadaluarsa_pada, created_at
-          ) VALUES (?, ?, ?, ?, 'TERSEDIA', ?, ?)`
-        ).run(Number(karyawan_id), kkId, tanggal, nama_project.trim(), kadaluarsa, nowIso);
+      for (const empId of targetEmpIds) {
+        const cancelledRow = existingByEmp.get(empId);
+        let kkId: number;
+        if (cancelledRow) {
+          reactivateStmt.run(
+            cleanProject,
+            cleanDesc,
+            sessions,
+            minS,
+            hasOffRight ? 1 : 0,
+            req.authUser!.id,
+            nowIso,
+            cancelledRow.id
+          );
+          kkId = cancelledRow.id;
+        } else {
+          const info = insertStmt.run(
+            empId,
+            validDate,
+            cleanProject,
+            cleanDesc,
+            sessions,
+            minS,
+            hasOffRight ? 1 : 0,
+            req.authUser!.id,
+            nowIso
+          );
+          kkId = Number(info.lastInsertRowid);
+        }
+        createdIds.push(kkId);
+
+        if (hasOffRight) {
+          insertOffStmt.run(empId, kkId, validDate, cleanProject, kadaluarsa, nowIso);
+        }
+
+        writeAuditLog(db, {
+          actor: req.authUser!,
+          req,
+          modul: 'KERJA_KHUSUS',
+          aksi: 'CREATE_KERJA_KHUSUS',
+          targetEntity: 'penugasan_kerja_khusus',
+          targetId: kkId,
+          karyawanId: empId,
+          tanggalTerdampak: validDate,
+          after: {
+            nama_project: cleanProject,
+            jumlah_sesi: sessions,
+            min_sesi_hadir: minS,
+            berhak_off_pengganti: hasOffRight,
+          },
+        });
       }
 
-      writeAuditLog(db, {
-        actor: req.authUser!,
-        req,
-        modul: 'KERJA_KHUSUS',
-        aksi: 'CREATE_KERJA_KHUSUS',
-        targetEntity: 'penugasan_kerja_khusus',
-        targetId: kkId,
-        karyawanId: Number(karyawan_id),
-        tanggalTerdampak: tanggal,
-        after: { nama_project, jumlah_sesi: sessions, min_sesi_hadir: minS, berhak_off_pengganti: hasOffRight },
-      });
       db.exec('COMMIT');
       broadcastWorkforceUpdate('SPECIAL_WORK_CREATED');
-      res.status(201).json({ id: kkId });
+      res.status(201).json({ id: createdIds[0], ids: createdIds, count: createdIds.length });
     } catch (err) {
       db.exec('ROLLBACK');
       res.status(400).json({

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Briefcase, CalendarDays, CalendarOff, Plus, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Briefcase, CalendarDays, CalendarOff, CheckCircle2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { getServerWibDateString } from '../../lib/server-clock-client';
 import type {
@@ -13,6 +13,25 @@ import type {
 import { StatusBadge } from '../StatusBadge';
 
 const DAY_NAMES = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+function formatShortIndoDate(ymd: string): string {
+  const [yStr, mStr, dStr] = ymd.split('-');
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isFinite(m) || !Number.isFinite(d) || m < 1 || m > 12) return ymd;
+  return `${d} ${MONTH_SHORT[m - 1]} ${yStr}`;
+}
+
+function calcInclusiveDays(startIso: string, endIso: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) return 0;
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (endMs < startMs) return -1;
+  return Math.floor((endMs - startMs) / 86_400_000) + 1;
+}
 
 export function AdminCalendarTab() {
   const [subtab, setSubtab] = useState<'kantor' | 'libur' | 'khusus'>('kantor');
@@ -24,12 +43,15 @@ export function AdminCalendarTab() {
   const [employees, setEmployees] = useState<Karyawan[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Holiday Modal
+  // Holiday Modal (Add single/range & Edit)
   const [holModal, setHolModal] = useState(false);
+  const [editingHolidayId, setEditingHolidayId] = useState<number | null>(null);
+  const [holDateMode, setHolDateMode] = useState<'single' | 'range'>('single');
   const [holEmpSearch, setHolEmpSearch] = useState('');
   const [holEmpKantorFilter, setHolEmpKantorFilter] = useState('');
   const [holForm, setHolForm] = useState({
     tanggal: getServerWibDateString(),
+    tanggal_akhir: getServerWibDateString(),
     nama: '',
     target_scope: 'ALL' as 'ALL' | 'KANTOR' | 'KARYAWAN',
     kantor_id: '',
@@ -38,10 +60,12 @@ export function AdminCalendarTab() {
     keterangan: '',
   });
 
-  // Kerja Khusus Modal
+  // Kerja Khusus Modal (Multi-Employee)
   const [kkModal, setKkModal] = useState(false);
+  const [kkEmpSearch, setKkEmpSearch] = useState('');
+  const [kkEmpKantorFilter, setKkEmpKantorFilter] = useState('');
   const [kkForm, setKkForm] = useState({
-    karyawan_id: 0,
+    karyawan_ids: [] as number[],
     tanggal: getServerWibDateString(),
     nama_project: '',
     keterangan: '',
@@ -49,8 +73,10 @@ export function AdminCalendarTab() {
     min_sesi_hadir: 2,
     berhak_off_pengganti: true,
   });
+
   const [formErr, setFormErr] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -82,8 +108,19 @@ export function AdminCalendarTab() {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (holModal) setHolModal(false);
+      else if (kkModal) setKkModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [holModal, kkModal]);
+
   const toggleCalendarDay = async (cal: KalenderKerja) => {
     setActionErr(null);
+    setActionSuccess(null);
     try {
       const nextStatus = cal.status_hari === 'HARI_KERJA' ? 'HARI_LIBUR' : 'HARI_KERJA';
       await apiFetch(`/api/v1/calendars/${cal.id}`, {
@@ -103,6 +140,7 @@ export function AdminCalendarTab() {
 
   const setSpecialSessionCount = async (cal: KalenderKerja, count: number | null) => {
     setActionErr(null);
+    setActionSuccess(null);
     try {
       await apiFetch(`/api/v1/calendars/${cal.id}`, {
         method: 'PUT',
@@ -122,9 +160,70 @@ export function AdminCalendarTab() {
     }
   };
 
+  const openAddHolidayModal = () => {
+    const today = getServerWibDateString();
+    setEditingHolidayId(null);
+    setHolDateMode('single');
+    setHolForm({
+      tanggal: today,
+      tanggal_akhir: today,
+      nama: '',
+      target_scope: 'ALL',
+      kantor_id: offices[0] ? String(offices[0].id) : '',
+      karyawan_ids: [],
+      dihitung_masuk: true,
+      keterangan: '',
+    });
+    setHolEmpSearch('');
+    setHolEmpKantorFilter('');
+    setFormErr(null);
+    setHolModal(true);
+  };
+
+  const openEditHolidayModal = (h: HariLibur) => {
+    const scope = h.target_scope || (h.kantor_id ? 'KANTOR' : 'ALL');
+    const empIds =
+      h.karyawan_ids && h.karyawan_ids.length > 0
+        ? h.karyawan_ids
+        : (h.target_karyawan || []).map((e) => e.id);
+    setEditingHolidayId(h.id);
+    setHolDateMode('single');
+    setHolForm({
+      tanggal: h.tanggal,
+      tanggal_akhir: h.tanggal,
+      nama: h.nama,
+      target_scope: scope,
+      kantor_id: h.kantor_id ? String(h.kantor_id) : offices[0] ? String(offices[0].id) : '',
+      karyawan_ids: empIds,
+      dihitung_masuk: Boolean(h.dihitung_masuk),
+      keterangan: h.keterangan || '',
+    });
+    setHolEmpSearch('');
+    setHolEmpKantorFilter('');
+    setFormErr(null);
+    setHolModal(true);
+  };
+
+  const holidayRangeDays = useMemo(() => {
+    if (editingHolidayId !== null || holDateMode === 'single') return 1;
+    return calcInclusiveDays(holForm.tanggal, holForm.tanggal_akhir);
+  }, [editingHolidayId, holDateMode, holForm.tanggal, holForm.tanggal_akhir]);
+
   const submitHoliday = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
+
+    if (editingHolidayId === null && holDateMode === 'range') {
+      if (holidayRangeDays < 1) {
+        setFormErr('Tanggal akhir harus sama atau setelah tanggal mulai.');
+        return;
+      }
+      if (holidayRangeDays > 31) {
+        setFormErr('Rentang hari libur maksimal 31 hari dalam sekali simpan.');
+        return;
+      }
+    }
+
     if (holForm.target_scope === 'KANTOR' && !holForm.kantor_id) {
       setFormErr('Pilih kantor tujuan untuk hari libur kantor tertentu.');
       return;
@@ -133,25 +232,59 @@ export function AdminCalendarTab() {
       setFormErr('Pilih minimal 1 karyawan untuk hari libur spesifik karyawan.');
       return;
     }
+
     setFormErr(null);
+    setActionSuccess(null);
     setSaving(true);
     try {
-      await apiFetch('/api/v1/holidays', {
-        method: 'POST',
-        body: JSON.stringify({
-          tanggal: holForm.tanggal,
-          nama: holForm.nama,
-          target_scope: holForm.target_scope,
-          kantor_id: holForm.target_scope === 'KANTOR' && holForm.kantor_id ? Number(holForm.kantor_id) : null,
-          karyawan_ids: holForm.target_scope === 'KARYAWAN' ? holForm.karyawan_ids : [],
-          dihitung_masuk: holForm.dihitung_masuk,
-          keterangan: holForm.keterangan,
-        }),
-      });
+      const payload = {
+        tanggal: holForm.tanggal,
+        tanggal_mulai: holForm.tanggal,
+        tanggal_akhir:
+          editingHolidayId === null && holDateMode === 'range'
+            ? holForm.tanggal_akhir
+            : holForm.tanggal,
+        nama: holForm.nama,
+        target_scope: holForm.target_scope,
+        kantor_id:
+          holForm.target_scope === 'KANTOR' && holForm.kantor_id
+            ? Number(holForm.kantor_id)
+            : null,
+        karyawan_ids: holForm.target_scope === 'KARYAWAN' ? holForm.karyawan_ids : [],
+        dihitung_masuk: holForm.dihitung_masuk,
+        keterangan: holForm.keterangan,
+      };
+
+      if (editingHolidayId !== null) {
+        await apiFetch(`/api/v1/holidays/${editingHolidayId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setActionSuccess(`Hari libur "${holForm.nama.trim()}" berhasil diperbarui.`);
+      } else {
+        const res = await apiFetch<{ id: number; count?: number }>('/api/v1/holidays', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        const count = res.count ?? 1;
+        setActionSuccess(
+          count > 1
+            ? `Berhasil menambahkan ${count} hari libur (${formatShortIndoDate(holForm.tanggal)} – ${formatShortIndoDate(holForm.tanggal_akhir)}).`
+            : `Hari libur "${holForm.nama.trim()}" berhasil ditambahkan.`
+        );
+      }
+
       setHolModal(false);
+      setEditingHolidayId(null);
       await loadAll();
     } catch (err) {
-      setFormErr(err instanceof Error ? err.message : 'Gagal menambah hari libur.');
+      setFormErr(
+        err instanceof Error
+          ? err.message
+          : editingHolidayId !== null
+            ? 'Gagal memperbarui hari libur.'
+            : 'Gagal menambah hari libur.'
+      );
     } finally {
       setSaving(false);
     }
@@ -169,21 +302,55 @@ export function AdminCalendarTab() {
     });
   };
 
-  const filteredHolEmployees = employees.filter((emp) => {
-    if (emp.aktif !== 1) return false;
-    if (holEmpKantorFilter && String(emp.kantor_id) !== holEmpKantorFilter) return false;
-    const q = holEmpSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      emp.nama_lengkap.toLowerCase().includes(q) ||
-      emp.nik.toLowerCase().includes(q) ||
-      (emp.bidang_nama || '').toLowerCase().includes(q) ||
-      (emp.kantor_nama || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredHolEmployees = useMemo(
+    () =>
+      employees.filter((emp) => {
+        if (emp.aktif !== 1) return false;
+        if (holEmpKantorFilter && String(emp.kantor_id) !== holEmpKantorFilter) return false;
+        const q = holEmpSearch.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          emp.nama_lengkap.toLowerCase().includes(q) ||
+          emp.nik.toLowerCase().includes(q) ||
+          (emp.bidang_nama || '').toLowerCase().includes(q) ||
+          (emp.kantor_nama || '').toLowerCase().includes(q)
+        );
+      }),
+    [employees, holEmpKantorFilter, holEmpSearch]
+  );
+
+  const toggleSpecialWorkEmployee = (empId: number) => {
+    setKkForm((prev) => {
+      const exists = prev.karyawan_ids.includes(empId);
+      return {
+        ...prev,
+        karyawan_ids: exists
+          ? prev.karyawan_ids.filter((id) => id !== empId)
+          : [...prev.karyawan_ids, empId],
+      };
+    });
+  };
+
+  const filteredKkEmployees = useMemo(
+    () =>
+      employees.filter((emp) => {
+        if (emp.aktif !== 1) return false;
+        if (kkEmpKantorFilter && String(emp.kantor_id) !== kkEmpKantorFilter) return false;
+        const q = kkEmpSearch.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          emp.nama_lengkap.toLowerCase().includes(q) ||
+          emp.nik.toLowerCase().includes(q) ||
+          (emp.bidang_nama || '').toLowerCase().includes(q) ||
+          (emp.kantor_nama || '').toLowerCase().includes(q)
+        );
+      }),
+    [employees, kkEmpKantorFilter, kkEmpSearch]
+  );
 
   const deleteHoliday = async (id: number) => {
     setActionErr(null);
+    setActionSuccess(null);
     try {
       await apiFetch(`/api/v1/holidays/${id}`, { method: 'DELETE' });
       await loadAll();
@@ -195,13 +362,32 @@ export function AdminCalendarTab() {
   const submitSpecialWork = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
+    if (kkForm.karyawan_ids.length === 0) {
+      setFormErr('Pilih minimal 1 karyawan / teknisi untuk penugasan kerja khusus.');
+      return;
+    }
     setFormErr(null);
+    setActionSuccess(null);
     setSaving(true);
     try {
-      await apiFetch('/api/v1/special-work', {
+      const res = await apiFetch<{ id: number; count?: number }>('/api/v1/special-work', {
         method: 'POST',
-        body: JSON.stringify(kkForm),
+        body: JSON.stringify({
+          karyawan_ids: kkForm.karyawan_ids,
+          tanggal: kkForm.tanggal,
+          nama_project: kkForm.nama_project,
+          keterangan: kkForm.keterangan,
+          jumlah_sesi: kkForm.jumlah_sesi,
+          min_sesi_hadir: kkForm.min_sesi_hadir,
+          berhak_off_pengganti: kkForm.berhak_off_pengganti,
+        }),
       });
+      const count = res.count ?? kkForm.karyawan_ids.length;
+      setActionSuccess(
+        count > 1
+          ? `Penugasan kerja khusus "${kkForm.nama_project.trim()}" berhasil ditetapkan untuk ${count} karyawan.`
+          : `Penugasan kerja khusus "${kkForm.nama_project.trim()}" berhasil ditetapkan.`
+      );
       setKkModal(false);
       await loadAll();
     } catch (err) {
@@ -213,6 +399,7 @@ export function AdminCalendarTab() {
 
   const cancelSpecialWork = async (id: number) => {
     setActionErr(null);
+    setActionSuccess(null);
     try {
       await apiFetch(`/api/v1/special-work/${id}/cancel`, { method: 'POST' });
       await loadAll();
@@ -236,21 +423,7 @@ export function AdminCalendarTab() {
           {subtab === 'libur' && (
             <button
               type="button"
-              onClick={() => {
-                setHolForm({
-                  tanggal: getServerWibDateString(),
-                  nama: '',
-                  target_scope: 'ALL',
-                  kantor_id: offices[0] ? String(offices[0].id) : '',
-                  karyawan_ids: [],
-                  dihitung_masuk: true,
-                  keterangan: '',
-                });
-                setHolEmpSearch('');
-                setHolEmpKantorFilter('');
-                setFormErr(null);
-                setHolModal(true);
-              }}
+              onClick={openAddHolidayModal}
               className="min-h-[44px] sm:h-10 px-4 bg-navy-900 hover:bg-navy-800 dark:bg-brand-600 dark:hover:bg-brand-500 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >
               <Plus className="w-4 h-4" />
@@ -262,7 +435,7 @@ export function AdminCalendarTab() {
               type="button"
               onClick={() => {
                 setKkForm({
-                  karyawan_id: employees[0]?.id ?? 0,
+                  karyawan_ids: [],
                   tanggal: getServerWibDateString(),
                   nama_project: '',
                   keterangan: '',
@@ -270,6 +443,8 @@ export function AdminCalendarTab() {
                   min_sesi_hadir: 2,
                   berhak_off_pengganti: true,
                 });
+                setKkEmpSearch('');
+                setKkEmpKantorFilter('');
                 setFormErr(null);
                 setKkModal(true);
               }}
@@ -285,6 +460,23 @@ export function AdminCalendarTab() {
       {actionErr && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 text-xs text-red-800 dark:text-red-300">
           {actionErr}
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{actionSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionSuccess(null)}
+            className="text-emerald-700 dark:text-emerald-300 hover:opacity-75"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -422,7 +614,9 @@ export function AdminCalendarTab() {
                               {h.tanggal}
                             </span>
                             <span className="text-slate-300 dark:text-slate-700">·</span>
-                            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{h.nama}</span>
+                            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {h.nama}
+                            </span>
                             <span
                               className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded border ${
                                 scope === 'KARYAWAN'
@@ -462,14 +656,24 @@ export function AdminCalendarTab() {
                           )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => deleteHoliday(h.id)}
-                        className="min-h-[36px] inline-flex items-center gap-1 text-xs font-semibold text-red-700 dark:text-red-400 hover:underline self-start shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Hapus
-                      </button>
+                      <div className="flex items-center gap-3 self-start shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditHolidayModal(h)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteHoliday(h.id)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Hapus
+                        </button>
+                      </div>
                     </div>
                   );
                 })
@@ -505,7 +709,9 @@ export function AdminCalendarTab() {
                           <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
                             {kk.karyawan_nama}
                           </span>
-                          <span className="text-xs text-slate-500 dark:text-slate-400">({kk.kantor_nama})</span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            ({kk.kantor_nama})
+                          </span>
                         </div>
                         <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mt-1">
                           Project: {kk.nama_project}
@@ -569,19 +775,23 @@ export function AdminCalendarTab() {
         </>
       )}
 
-      {/* Add Holiday Modal (Bottom Sheet on Mobile) */}
+      {/* Add / Edit Holiday Modal (Bottom Sheet on Mobile) */}
       {holModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setHolModal(false)}
+        >
           <div
             role="dialog"
             aria-modal="true"
-            className={`bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl w-full border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] flex flex-col ${
+            onClick={(e) => e.stopPropagation()}
+            className={`bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl w-full border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92dvh] flex flex-col ${
               holForm.target_scope === 'KARYAWAN' ? 'max-w-lg' : 'max-w-md'
             }`}
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                Tetapkan Hari Libur
+                {editingHolidayId !== null ? 'Edit Hari Libur' : 'Tetapkan Hari Libur'}
               </h2>
               <button
                 type="button"
@@ -591,24 +801,141 @@ export function AdminCalendarTab() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={submitHoliday} className="p-5 space-y-3.5 overflow-y-auto">
+            <form onSubmit={submitHoliday} className="p-5 space-y-3.5 overflow-y-auto overscroll-contain">
               {formErr && (
                 <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200">
                   {formErr}
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+              {/* Duration Mode Selector (only when creating new holiday) */}
+              {editingHolidayId === null && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Tanggal</label>
-                  <input
-                    type="date"
-                    required
-                    value={holForm.tanggal}
-                    onChange={(e) => setHolForm({ ...holForm, tanggal: e.target.value })}
-                    className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Durasi Libur
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setHolDateMode('single')}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        holDateMode === 'single'
+                          ? 'bg-white dark:bg-slate-900 text-navy-900 dark:text-brand-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      1 Hari
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHolDateMode('range');
+                        setHolForm((prev) => ({
+                          ...prev,
+                          tanggal_akhir:
+                            prev.tanggal_akhir && prev.tanggal_akhir >= prev.tanggal
+                              ? prev.tanggal_akhir
+                              : prev.tanggal,
+                        }));
+                      }}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        holDateMode === 'range'
+                          ? 'bg-white dark:bg-slate-900 text-navy-900 dark:text-brand-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Beberapa Hari (Rentang)
+                    </button>
+                  </div>
                 </div>
-                <div>
+              )}
+
+              {/* Date Inputs */}
+              {editingHolidayId === null && holDateMode === 'range' ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Dari Tanggal
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={holForm.tanggal}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          setHolForm((prev) => ({
+                            ...prev,
+                            tanggal: nextStart,
+                            tanggal_akhir:
+                              prev.tanggal_akhir && prev.tanggal_akhir >= nextStart
+                                ? prev.tanggal_akhir
+                                : nextStart,
+                          }));
+                        }}
+                        className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Sampai Tanggal
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        min={holForm.tanggal}
+                        value={holForm.tanggal_akhir}
+                        onChange={(e) =>
+                          setHolForm((prev) => ({ ...prev, tanggal_akhir: e.target.value }))
+                        }
+                        className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                  {holidayRangeDays > 0 && holidayRangeDays <= 31 ? (
+                    <p className="text-[11px] font-medium text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 px-3 py-1.5 rounded-lg">
+                      Akan dibuat <strong>{holidayRangeDays} hari libur</strong> (
+                      {formatShortIndoDate(holForm.tanggal)} s/d{' '}
+                      {formatShortIndoDate(holForm.tanggal_akhir)}).
+                    </p>
+                  ) : holidayRangeDays < 0 ? (
+                    <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
+                      Tanggal akhir tidak boleh lebih awal dari tanggal mulai.
+                    </p>
+                  ) : holidayRangeDays > 31 ? (
+                    <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
+                      Rentang libur maksimal 31 hari sekaligus.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(editingHolidayId !== null || holDateMode === 'single') && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Tanggal
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={holForm.tanggal}
+                      onChange={(e) =>
+                        setHolForm((prev) => ({
+                          ...prev,
+                          tanggal: e.target.value,
+                          tanggal_akhir: e.target.value,
+                        }))
+                      }
+                      className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                )}
+                <div
+                  className={
+                    editingHolidayId === null && holDateMode === 'range' ? 'sm:col-span-2' : ''
+                  }
+                >
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Nama Hari Raya / Libur
                   </label>
@@ -617,7 +944,7 @@ export function AdminCalendarTab() {
                     required
                     value={holForm.nama}
                     onChange={(e) => setHolForm({ ...holForm, nama: e.target.value })}
-                    placeholder="Mis. Libur Natal / Idul Fitri"
+                    placeholder="Mis. Libur Natal / Cuti Bersama Idul Fitri"
                     className="w-full min-h-[44px] sm:h-10 px-3 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
                 </div>
@@ -762,7 +1089,8 @@ export function AdminCalendarTab() {
                                 {emp.nama_lengkap}
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                <span className="font-mono">{emp.nik}</span> · {emp.bidang_nama} · {emp.kantor_nama}
+                                <span className="font-mono">{emp.nik}</span> · {emp.bidang_nama} ·{' '}
+                                {emp.kantor_nama}
                               </p>
                             </div>
                           </label>
@@ -795,6 +1123,7 @@ export function AdminCalendarTab() {
                 />
                 Dihitung Masuk Payroll (menambah HARI MASUK)
               </label>
+
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -808,7 +1137,13 @@ export function AdminCalendarTab() {
                   disabled={saving}
                   className="min-h-[44px] sm:h-10 px-5 text-xs font-semibold bg-navy-900 hover:bg-navy-800 dark:bg-brand-600 dark:hover:bg-brand-500 text-white rounded-lg disabled:opacity-60"
                 >
-                  {saving ? 'Menyimpan...' : 'Simpan Hari Libur'}
+                  {saving
+                    ? 'Menyimpan...'
+                    : editingHolidayId !== null
+                      ? 'Simpan Perubahan'
+                      : holDateMode === 'range' && holidayRangeDays > 1
+                        ? `Simpan ${holidayRangeDays} Hari Libur`
+                        : 'Simpan Hari Libur'}
                 </button>
               </div>
             </form>
@@ -816,13 +1151,17 @@ export function AdminCalendarTab() {
         </div>
       )}
 
-      {/* Add Special Work Modal (Bottom Sheet on Mobile) */}
+      {/* Add Special Work Modal (Multi-Employee, Bottom Sheet on Mobile) */}
       {kkModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setKkModal(false)}
+        >
           <div
             role="dialog"
             aria-modal="true"
-            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92dvh] flex flex-col"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
@@ -836,53 +1175,136 @@ export function AdminCalendarTab() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={submitSpecialWork} className="p-5 space-y-3.5 overflow-y-auto">
+            <form onSubmit={submitSpecialWork} className="p-5 space-y-3.5 overflow-y-auto overscroll-contain">
               {formErr && (
                 <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200">
                   {formErr}
                 </div>
               )}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Pilih Karyawan / Teknisi
-                </label>
-                <select
-                  value={kkForm.karyawan_id}
-                  onChange={(e) => setKkForm({ ...kkForm, karyawan_id: Number(e.target.value) })}
-                  className="w-full min-h-[44px] sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                >
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.nik} · {emp.nama_lengkap} ({emp.bidang_nama})
-                    </option>
-                  ))}
-                </select>
+
+              {/* Multi-Employee Selector */}
+              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+                    Pilih Karyawan / Teknisi ({kkForm.karyawan_ids.length} dipilih)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const visibleIds = filteredKkEmployees.map((e) => e.id);
+                        setKkForm((prev) => ({
+                          ...prev,
+                          karyawan_ids: Array.from(new Set([...prev.karyawan_ids, ...visibleIds])),
+                        }));
+                      }}
+                      className="text-[11px] font-semibold text-brand-700 dark:text-brand-400 hover:underline"
+                    >
+                      Pilih Tampil
+                    </button>
+                    {kkForm.karyawan_ids.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setKkForm((prev) => ({ ...prev, karyawan_ids: [] }))}
+                        className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:underline"
+                      >
+                        Kosongkan
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Anda dapat memilih 1 atau beberapa orang sekaligus untuk penugasan project di tanggal yang sama.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={kkEmpSearch}
+                    onChange={(e) => setKkEmpSearch(e.target.value)}
+                    placeholder="Cari nama, NIK, atau bidang..."
+                    className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                  <select
+                    value={kkEmpKantorFilter}
+                    onChange={(e) => setKkEmpKantorFilter(e.target.value)}
+                    className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="">Semua Kantor</option>
+                    {offices.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.nama}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-700/70 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  {filteredKkEmployees.length === 0 ? (
+                    <p className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Tidak ada karyawan aktif yang cocok.
+                    </p>
+                  ) : (
+                    filteredKkEmployees.map((emp) => {
+                      const checked = kkForm.karyawan_ids.includes(emp.id);
+                      return (
+                        <label
+                          key={emp.id}
+                          className={`flex items-center gap-2.5 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-amber-50/70 dark:bg-amber-950/35'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSpecialWorkEmployee(emp.id)}
+                            className="w-4 h-4 accent-navy-900 dark:accent-brand-500 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {emp.nama_lengkap}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              <span className="font-mono">{emp.nik}</span> · {emp.bidang_nama} ·{' '}
+                              {emp.kantor_nama}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tanggal Kerja Khusus
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={kkForm.tanggal}
-                  onChange={(e) => setKkForm({ ...kkForm, tanggal: e.target.value })}
-                  className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Kerja Khusus
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={kkForm.tanggal}
+                    onChange={(e) => setKkForm({ ...kkForm, tanggal: e.target.value })}
+                    className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Nama Project / Penugasan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={kkForm.nama_project}
+                    onChange={(e) => setKkForm({ ...kkForm, nama_project: e.target.value })}
+                    placeholder="Mis. Penarikan Fiber ODP Timur"
+                    className="w-full min-h-[44px] sm:h-10 px-3 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Nama Project / Penugasan
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={kkForm.nama_project}
-                  onChange={(e) => setKkForm({ ...kkForm, nama_project: e.target.value })}
-                  placeholder="Mis. Penarikan Fiber ODP Timur"
-                  className="w-full min-h-[44px] sm:h-10 px-3 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -930,7 +1352,7 @@ export function AdminCalendarTab() {
                   }
                   className="w-4 h-4 accent-navy-900 dark:accent-brand-500"
                 />
-                Berhak mendapatkan 1 hak Off Pengganti
+                Berhak mendapatkan 1 hak Off Pengganti (per karyawan)
               </label>
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
@@ -945,7 +1367,11 @@ export function AdminCalendarTab() {
                   disabled={saving}
                   className="min-h-[44px] sm:h-10 px-5 text-xs font-semibold bg-navy-900 hover:bg-navy-800 dark:bg-brand-600 dark:hover:bg-brand-500 text-white rounded-lg disabled:opacity-60"
                 >
-                  {saving ? 'Menyimpan...' : 'Tetapkan Penugasan'}
+                  {saving
+                    ? 'Menyimpan...'
+                    : kkForm.karyawan_ids.length > 1
+                      ? `Tetapkan Penugasan (${kkForm.karyawan_ids.length} Orang)`
+                      : 'Tetapkan Penugasan'}
                 </button>
               </div>
             </form>
