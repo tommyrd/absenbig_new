@@ -1125,19 +1125,91 @@ export function EmployeeAbsensiPage({
       hasActiveCheckinOverride
   );
 
+  const totalSessionsToday = data?.day.policySnapshot.sesiList.length ?? 0;
+  const isFinalSession = Boolean(
+    nextSesi && totalSessionsToday > 1 && nextSesi.urutan === totalSessionsToday
+  );
+
   const quickContextTags =
     nextSesi?.urutan === 1
       ? isPotentiallyLate
-        ? ['Kendala Perjalanan', 'Tugas Lapangan Pagi', 'Koordinasi Klien', 'Kendala Perangkat']
-        : ['Masuk Kantor', 'Briefing Pagi', 'Persiapan Lapangan', 'Standby NOC']
-      : !sessionRequiresOffice
-        ? ['Instalasi Fiber', 'Maintenance Jaringan', 'Kunjungan Klien', 'Standby Monitoring NOC', 'Koordinasi Tim']
-        : ['Aktivitas Operasional', 'Monitoring Jaringan', 'Koordinasi Tim', 'Standby Kantor'];
+        ? [
+            'Hadir',
+            'Kendala Perjalanan',
+            'Hujan / Macet',
+            'Tugas Lapangan Pagi',
+            'Koordinasi Klien',
+            'Kendala Kendaraan',
+            'Kendala Perangkat',
+            'Keperluan Mendesak',
+          ]
+        : [
+            'Hadir',
+            'Masuk Kantor',
+            'Siap Bertugas',
+            'Briefing Pagi',
+            'Persiapan Lapangan',
+            'Standby Kantor',
+            'Standby NOC',
+            'Cek Perangkat',
+            'Tugas Lapangan',
+            'Koordinasi Tim',
+          ]
+      : isFinalSession
+        ? [
+            'Pulang Kerja',
+            'Selesai Tugas',
+            'Hadir',
+            'Pekerjaan Selesai',
+            'Serah Terima Shift',
+            'Laporan Harian Selesai',
+            'Kembali ke Kantor',
+            'Standby Selesai',
+            'Koordinasi Tim',
+          ]
+        : tipeAktivitas === 'STANDBY'
+          ? [
+              'Hadir',
+              'Standby Kantor',
+              'Standby NOC',
+              'Standby Lapangan',
+              'Standby Monitoring',
+              'Siaga Gangguan',
+              'Menunggu Tiket',
+              'Koordinasi Tim',
+            ]
+          : !sessionRequiresOffice
+            ? [
+                'Hadir',
+                'Instalasi Fiber',
+                'Maintenance Jaringan',
+                'Perbaikan Gangguan',
+                'Survey Lokasi',
+                'Kunjungan Klien',
+                'Penarikan Kabel',
+                'Standby Lapangan',
+                'Standby Monitoring NOC',
+                'Koordinasi Tim',
+                'Standby Kantor',
+              ]
+            : [
+                'Hadir',
+                'Aktivitas Operasional',
+                'Monitoring Jaringan',
+                'Penanganan Tiket',
+                'Administrasi & Laporan',
+                'Koordinasi Tim',
+                'Koordinasi Klien',
+                'Standby Kantor',
+                'Standby NOC',
+                'Persiapan Lapangan',
+              ];
 
   const applyQuickTag = (tag: string) => {
     setDeskripsiAktivitas((prev) => {
       const trimmed = prev.trim();
       const prefix = `[${tag}]`;
+      if (trimmed === prefix) return '';
       if (trimmed.startsWith(prefix)) return prev;
       const cleaned = trimmed.replace(/^\[[^\]]+\]\s*/, '');
       return cleaned ? `${prefix} ${cleaned}` : `${prefix} `;
@@ -2298,7 +2370,7 @@ export function EmployeeAbsensiPage({
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-0.5">
-                          {isPotentiallyLate ? 'Alasan cepat:' : 'Isian cepat:'}
+                          {isPotentiallyLate ? 'Alasan cepat:' : 'Pesan cepat:'}
                         </span>
                         {quickContextTags.map((tag) => {
                           const isActiveTag = deskripsiAktivitas.trim().startsWith(`[${tag}]`);
