@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -106,6 +106,8 @@ export function AttendanceFeedView({
   const [kantorFilter, setKantorFilter] = useState('');
   const [bidangFilter, setBidangFilter] = useState('');
   const [selectedEmpId, setSelectedEmpId] = useState<number | null>(null);
+  const [selectedEmpPosts, setSelectedEmpPosts] = useState<AttendanceFeedPost[] | null>(null);
+  const [loadingSelectedEmp, setLoadingSelectedEmp] = useState(false);
   const [search, setSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
@@ -129,6 +131,14 @@ export function AttendanceFeedView({
   const [deletingPost, setDeletingPost] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const focusedPostRef = useRef<number | null>(null);
+  const selectedEmpReqSeqRef = useRef(0);
+  const storyScrollRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingStoryRef = useRef(false);
+  const dragStartXRef = useRef(0);
+  const dragStartScrollLeftRef = useRef(0);
+  const didDragStoryRef = useRef(false);
+  const [canScrollStoryLeft, setCanScrollStoryLeft] = useState(false);
+  const [canScrollStoryRight, setCanScrollStoryRight] = useState(false);
   const canDeletePosts = user.role === 'SUPERADMIN';
 
   const loadFeed = useCallback(async () => {
@@ -146,6 +156,31 @@ export function AttendanceFeedView({
       setLoading(false);
     }
   }, [scope, kantorFilter, bidangFilter]);
+
+  const loadSelectedEmployeeFeed = useCallback(
+    async (empId: number) => {
+      const seq = ++selectedEmpReqSeqRef.current;
+      setLoadingSelectedEmp(true);
+      try {
+        const qs = new URLSearchParams();
+        qs.set('scope', scope);
+        qs.set('karyawanId', String(empId));
+        if (kantorFilter) qs.set('kantorId', kantorFilter);
+        if (bidangFilter) qs.set('bidangId', bidangFilter);
+        const res = await apiFetch<FeedTodayResponse>(`/api/v1/feed/today?${qs.toString()}`);
+        if (selectedEmpReqSeqRef.current === seq) {
+          setSelectedEmpPosts(res.posts);
+        }
+      } catch {
+        // Fallback to already loaded feed posts if per-employee request fails
+      } finally {
+        if (selectedEmpReqSeqRef.current === seq) {
+          setLoadingSelectedEmp(false);
+        }
+      }
+    },
+    [scope, kantorFilter, bidangFilter]
+  );
 
   const openDeletePostModal = (post: AttendanceFeedPost) => {
     setDeleteTargetPost(post);
@@ -176,6 +211,9 @@ export function AttendanceFeedView({
       setDeleteReason('');
       setShareNotice(`Postingan ${deletedName} (${deletedSesi}) berhasil dihapus dan dicatat ke Audit Trail.`);
       await loadFeed();
+      if (selectedEmpId !== null) {
+        await loadSelectedEmployeeFeed(selectedEmpId);
+      }
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus postingan absensi.');
     } finally {
@@ -228,6 +266,17 @@ export function AttendanceFeedView({
     void loadFeed();
   }, [loadFeed]);
 
+  useEffect(() => {
+    if (selectedEmpId === null) {
+      selectedEmpReqSeqRef.current += 1;
+      setSelectedEmpPosts(null);
+      setLoadingSelectedEmp(false);
+      return;
+    }
+    setSelectedEmpPosts(null);
+    void loadSelectedEmployeeFeed(selectedEmpId);
+  }, [selectedEmpId, loadSelectedEmployeeFeed]);
+
   // Real-time SSE sync across all roles
   useEffect(() => {
     const token = getStoredToken();
@@ -241,13 +290,16 @@ export function AttendanceFeedView({
     es.addEventListener('workforce', () => {
       void loadFeed();
       void loadDirectory();
+      if (selectedEmpId !== null) {
+        void loadSelectedEmployeeFeed(selectedEmpId);
+      }
     });
     es.onerror = () => setLiveConnected(false);
     return () => {
       es.close();
       setLiveConnected(false);
     };
-  }, [loadFeed, loadDirectory]);
+  }, [loadFeed, loadDirectory, selectedEmpId, loadSelectedEmployeeFeed]);
 
   useEffect(() => {
     if (
@@ -367,9 +419,108 @@ export function AttendanceFeedView({
     });
   }, [feed?.roster]);
 
+  const updateStoryScrollButtons = useCallback(() => {
+    const el = storyScrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollStoryLeft(el.scrollLeft > 4);
+    setCanScrollStoryRight(maxScroll - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    const el = storyScrollRef.current;
+    if (!el) return;
+    const rafId = window.requestAnimationFrame(updateStoryScrollButtons);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => updateStoryScrollButtons());
+      observer.observe(el);
+    }
+    window.addEventListener('resize', updateStoryScrollButtons);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', updateStoryScrollButtons);
+    };
+  }, [sortedRoster.length, updateStoryScrollButtons]);
+
+  useEffect(() => {
+    const handleMouseMove = (e: globalThis.MouseEvent) => {
+      if (!isDraggingStoryRef.current) return;
+      const el = storyScrollRef.current;
+      if (!el) return;
+      const dx = e.clientX - dragStartXRef.current;
+      if (Math.abs(dx) > 6) {
+        didDragStoryRef.current = true;
+      }
+      if (didDragStoryRef.current) {
+        el.scrollLeft = dragStartScrollLeftRef.current - dx;
+      }
+    };
+
+    const handleMouseUp = () => {
+      if (!isDraggingStoryRef.current) return;
+      isDraggingStoryRef.current = false;
+      const el = storyScrollRef.current;
+      if (el) {
+        el.style.scrollBehavior = '';
+      }
+      if (didDragStoryRef.current) {
+        window.setTimeout(() => {
+          didDragStoryRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
+
+  const handleStoryMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = storyScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    isDraggingStoryRef.current = true;
+    didDragStoryRef.current = false;
+    dragStartXRef.current = e.clientX;
+    dragStartScrollLeftRef.current = el.scrollLeft;
+    el.style.scrollBehavior = 'auto';
+  };
+
+  const scrollStoriesBy = (direction: -1 | 1) => {
+    const el = storyScrollRef.current;
+    if (!el) return;
+    const distance = Math.max(220, Math.round(el.clientWidth * 0.72));
+    el.scrollBy({ left: direction * distance, behavior: 'smooth' });
+  };
+
+  const handleSelectStoryEmployee = (
+    empId: number | null,
+    targetEl?: HTMLElement | null
+  ) => {
+    if (didDragStoryRef.current) {
+      didDragStoryRef.current = false;
+      return;
+    }
+    setSelectedEmpId((prev) => {
+      const next = empId === null ? null : prev === empId ? null : empId;
+      return next;
+    });
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+  };
+
   const filteredPosts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (feed?.posts || []).filter((post) => {
+    const basePosts = selectedEmpId
+      ? selectedEmpPosts ?? (feed?.posts || []).filter((post) => post.karyawanId === selectedEmpId)
+      : feed?.posts || [];
+    return basePosts.filter((post) => {
       if (selectedEmpId && post.karyawanId !== selectedEmpId) return false;
       if (!q) return true;
       return (
@@ -382,7 +533,7 @@ export function AttendanceFeedView({
         post.namaSesi.toLowerCase().includes(q)
       );
     });
-  }, [feed?.posts, search, selectedEmpId]);
+  }, [feed?.posts, selectedEmpPosts, search, selectedEmpId]);
 
   const selectedPerson = selectedEmpId
     ? sortedRoster.find((r) => r.karyawanId === selectedEmpId) || null
@@ -422,12 +573,58 @@ export function AttendanceFeedView({
           {/* 1. Instagram Stories Rail */}
           <section
             aria-label="Status kehadiran rekan hari ini"
-            className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            className="relative bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden"
           >
-            <div className="flex items-start gap-3 overflow-x-auto pb-0.5 scrollbar-none">
+            {canScrollStoryLeft && (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white via-white/80 to-transparent dark:from-slate-900 dark:via-slate-900/80 z-[5]"
+                />
+                <button
+                  type="button"
+                  onClick={() => scrollStoriesBy(-1)}
+                  aria-label="Geser daftar karyawan ke kiri"
+                  title="Geser ke kiri"
+                  className="absolute left-2 top-[41px] -translate-y-1/2 z-10 w-7 h-7 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-100 shadow-[0_2px_8px_rgba(15,23,42,0.18)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {canScrollStoryRight && (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white via-white/80 to-transparent dark:from-slate-900 dark:via-slate-900/80 z-[5]"
+                />
+                <button
+                  type="button"
+                  onClick={() => scrollStoriesBy(1)}
+                  aria-label="Geser daftar karyawan ke kanan"
+                  title="Geser ke kanan"
+                  className="absolute right-2 top-[41px] -translate-y-1/2 z-10 w-7 h-7 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-100 shadow-[0_2px_8px_rgba(15,23,42,0.18)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            <div
+              ref={storyScrollRef}
+              onScroll={updateStoryScrollButtons}
+              onMouseDown={handleStoryMouseDown}
+              onDragStart={(e) => e.preventDefault()}
+              className={`flex items-start gap-3 overflow-x-auto px-3 pt-0.5 pb-1 scrollbar-none scroll-smooth select-none touch-pan-x ${
+                canScrollStoryLeft || canScrollStoryRight
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : ''
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => setSelectedEmpId(null)}
+                onClick={(e) => handleSelectStoryEmployee(null, e.currentTarget)}
                 className="flex flex-col items-center gap-1.5 shrink-0 w-[62px] text-center group"
               >
                 <div
@@ -465,7 +662,9 @@ export function AttendanceFeedView({
                   <button
                     key={person.karyawanId}
                     type="button"
-                    onClick={() => setSelectedEmpId(selected ? null : person.karyawanId)}
+                    onClick={(e) =>
+                      handleSelectStoryEmployee(person.karyawanId, e.currentTarget)
+                    }
                     className="flex flex-col items-center gap-1.5 shrink-0 w-[62px] text-center group"
                   >
                     <div className="relative">
@@ -576,12 +775,17 @@ export function AttendanceFeedView({
 
               <button
                 type="button"
-                onClick={() => void loadFeed()}
+                onClick={() => {
+                  void loadFeed();
+                  if (selectedEmpId !== null) {
+                    void loadSelectedEmployeeFeed(selectedEmpId);
+                  }
+                }}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[38px] sm:min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
                 aria-label="Muat ulang beranda"
                 title={liveConnected ? 'Sinkronisasi real-time aktif' : 'Muat ulang'}
               >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-4 h-4 ${loading || loadingSelectedEmp ? 'animate-spin' : ''}`} />
               </button>
             </div>
 
@@ -627,17 +831,38 @@ export function AttendanceFeedView({
           </div>
 
           {selectedPerson && (
-            <div className="bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <p className="text-xs text-brand-950 dark:text-brand-100 truncate">
-                Menampilkan postingan <strong>{selectedPerson.namaLengkap}</strong>
-              </p>
-              <button
-                type="button"
-                onClick={() => setSelectedEmpId(null)}
-                className="text-xs font-semibold text-brand-600 dark:text-brand-300 hover:underline shrink-0"
-              >
-                Tampilkan Semua
-              </button>
+            <div className="bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs text-brand-950 dark:text-brand-100 truncate">
+                  Menampilkan sesi absensi <strong>{selectedPerson.namaLengkap}</strong>
+                </p>
+                <p className="text-[11px] text-brand-700/90 dark:text-brand-300/90 flex items-center gap-1.5 mt-0.5">
+                  <span>
+                    Hari ini: {selectedPerson.sessionsCompleted}/{selectedPerson.sessionsTotal} sesi
+                    {' · '}
+                    {filteredPosts.length} postingan {scope === 'today' ? 'hari ini' : 'terakhir'}
+                  </span>
+                  {loadingSelectedEmp && (
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0 text-brand-600" />
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setScope((prev) => (prev === 'today' ? 'recent' : 'today'))}
+                  className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-brand-200 dark:border-brand-700 text-[11px] font-semibold text-brand-700 dark:text-brand-200 hover:bg-white dark:hover:bg-slate-800"
+                >
+                  {scope === 'today' ? 'Lihat Semua Tanggal' : 'Hari Ini Saja'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEmpId(null)}
+                  className="text-xs font-semibold text-brand-600 dark:text-brand-300 hover:underline shrink-0"
+                >
+                  Tampilkan Semua
+                </button>
+              </div>
             </div>
           )}
 
@@ -699,22 +924,39 @@ export function AttendanceFeedView({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2.5">
               <Camera className="w-8 h-8 text-slate-400 mx-auto" />
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Belum Ada Postingan Absensi
+                {selectedPerson
+                  ? `Belum Ada Postingan ${selectedPerson.namaLengkap}`
+                  : 'Belum Ada Postingan Absensi'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                {scope === 'today'
-                  ? 'Belum ada pegawai yang mengirim absensi hari ini. Ubah filter ke Linimasa Terbaru untuk melihat catatan sebelumnya.'
-                  : 'Saat pegawai melakukan absensi, foto, lokasi, dan aktivitasnya langsung muncul di linimasa ini.'}
+                {selectedPerson && scope === 'today'
+                  ? `${selectedPerson.namaLengkap} belum mengirim sesi absensi pada hari ini. Coba tampilkan semua tanggal atau kembali ke semua karyawan.`
+                  : selectedPerson
+                    ? `${selectedPerson.namaLengkap} belum memiliki riwayat postingan absensi yang sesuai dengan filter saat ini.`
+                    : scope === 'today'
+                      ? 'Belum ada pegawai yang mengirim absensi hari ini. Ubah filter ke Linimasa Terbaru untuk melihat catatan sebelumnya.'
+                      : 'Saat pegawai melakukan absensi, foto, lokasi, dan aktivitasnya langsung muncul di linimasa ini.'}
               </p>
-              {scope === 'today' && (
-                <button
-                  type="button"
-                  onClick={() => setScope('recent')}
-                  className="min-h-[38px] px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
-                >
-                  Tampilkan Linimasa Terbaru
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {scope === 'today' && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('recent')}
+                    className="min-h-[38px] px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
+                  >
+                    Tampilkan Linimasa Terbaru
+                  </button>
+                )}
+                {selectedPerson && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEmpId(null)}
+                    className="min-h-[38px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold"
+                  >
+                    Tampilkan Semua Karyawan
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-5">

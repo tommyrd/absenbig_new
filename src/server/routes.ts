@@ -977,6 +977,11 @@ export function registerApiRoutes(app: Express) {
     const today = getWibDateString();
     const kantorId = req.query.kantorId ? Number(req.query.kantorId) : undefined;
     const bidangId = req.query.bidangId ? Number(req.query.bidangId) : undefined;
+    const rawKaryawanId = req.query.karyawanId ? Number(req.query.karyawanId) : undefined;
+    const karyawanId =
+      rawKaryawanId && Number.isInteger(rawKaryawanId) && rawKaryawanId > 0
+        ? rawKaryawanId
+        : undefined;
 
     const workforce = getWorkforceToday(db, kantorId, bidangId);
     const metaRows = db
@@ -1033,7 +1038,12 @@ export function registerApiRoutes(app: Express) {
       postSql += ` AND k.bidang_id = ?`;
       postParams.push(bidangId);
     }
-    postSql += ` ORDER BY s.waktu_server DESC, s.id DESC LIMIT 60`;
+    if (karyawanId) {
+      postSql += ` AND s.karyawan_id = ?`;
+      postParams.push(karyawanId);
+    }
+    const postLimit = karyawanId ? (scope === 'today' ? 100 : 150) : scope === 'today' ? 500 : 250;
+    postSql += ` ORDER BY s.waktu_server DESC, s.id DESC LIMIT ${postLimit}`;
 
     const rawPosts = db.prepare(postSql).all(...postParams) as {
       id: number;

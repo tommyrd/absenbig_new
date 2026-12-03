@@ -129,6 +129,7 @@ export function UserAvatar({
         alt={`Foto profil ${name}`}
         title={previewable ? `Klik untuk lihat foto profil ${name}` : undefined}
         referrerPolicy="no-referrer"
+        draggable={false}
         loading="lazy"
         decoding="async"
         onError={() => setFailed(true)}

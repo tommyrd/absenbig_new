@@ -475,6 +475,25 @@ test('4. Attendance flow: geofence, accuracy, camera-only, flexible S2, strict S
   assert.ok(posted, 'Postingan absensi baru harus muncul di Beranda hari ini');
   assert.equal(posted.hasFoto, true);
 
+  // Verify per-employee feed query returns ALL sessions of that employee (e.g. 3/3)
+  const fajarFeed = await apiJson<{
+    roster: Array<{ karyawanId: number }>;
+    posts: Array<{ id: number; karyawanId: number; urutanSesi: number }>;
+  }>(`/api/v1/feed/today?scope=today&karyawanId=${fajarKaryawanId}`, {
+    token: fajarToken,
+  });
+  assert.equal(fajarFeed.status, 200);
+  assert.ok(fajarFeed.data.roster.length > 0, 'Roster tetap dikembalikan saat filter karyawanId');
+  assert.equal(fajarFeed.data.posts.length, 3, 'Semua 3 sesi Fajar hari ini harus tampil lengkap');
+  assert.ok(
+    fajarFeed.data.posts.every((p) => p.karyawanId === fajarKaryawanId),
+    'Filter karyawanId hanya mengembalikan postingan karyawan tersebut'
+  );
+  assert.deepEqual(
+    fajarFeed.data.posts.map((p) => p.urutanSesi).sort((a, b) => a - b),
+    [1, 2, 3]
+  );
+
   // 4h. Verify optional photo & optional activity policy actually works for Dewi (Bidang 2 = NOC 2-sesi opsional)
   const dewi = await loginAs('dewi', 'bignet123');
   const db = getDb();
