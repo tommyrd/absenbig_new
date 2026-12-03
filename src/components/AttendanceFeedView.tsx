@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -137,8 +145,13 @@ export function AttendanceFeedView({
   const dragStartXRef = useRef(0);
   const dragStartScrollLeftRef = useRef(0);
   const didDragStoryRef = useRef(false);
+  const lastDragAtRef = useRef(0);
   const [canScrollStoryLeft, setCanScrollStoryLeft] = useState(false);
   const [canScrollStoryRight, setCanScrollStoryRight] = useState(false);
+  const [storyViewerEmpId, setStoryViewerEmpId] = useState<number | null>(null);
+  const [storySlideIdx, setStorySlideIdx] = useState(0);
+  const [storyViewerAllDates, setStoryViewerAllDates] = useState(false);
+  const storyTouchStartXRef = useRef<number | null>(null);
   const canDeletePosts = user.role === 'SUPERADMIN';
 
   const loadFeed = useCallback(async () => {
@@ -158,12 +171,12 @@ export function AttendanceFeedView({
   }, [scope, kantorFilter, bidangFilter]);
 
   const loadSelectedEmployeeFeed = useCallback(
-    async (empId: number) => {
+    async (empId: number, scopeOverride?: 'recent' | 'today') => {
       const seq = ++selectedEmpReqSeqRef.current;
       setLoadingSelectedEmp(true);
       try {
         const qs = new URLSearchParams();
-        qs.set('scope', scope);
+        qs.set('scope', scopeOverride || scope);
         qs.set('karyawanId', String(empId));
         if (kantorFilter) qs.set('kantorId', kantorFilter);
         if (bidangFilter) qs.set('bidangId', bidangFilter);
@@ -267,15 +280,19 @@ export function AttendanceFeedView({
   }, [loadFeed]);
 
   useEffect(() => {
-    if (selectedEmpId === null) {
+    const activeEmpId = storyViewerEmpId ?? selectedEmpId;
+    if (activeEmpId === null) {
       selectedEmpReqSeqRef.current += 1;
       setSelectedEmpPosts(null);
       setLoadingSelectedEmp(false);
       return;
     }
     setSelectedEmpPosts(null);
-    void loadSelectedEmployeeFeed(selectedEmpId);
-  }, [selectedEmpId, loadSelectedEmployeeFeed]);
+    void loadSelectedEmployeeFeed(
+      activeEmpId,
+      storyViewerEmpId !== null ? 'recent' : scope
+    );
+  }, [selectedEmpId, storyViewerEmpId, scope, loadSelectedEmployeeFeed]);
 
   // Real-time SSE sync across all roles
   useEffect(() => {
@@ -290,8 +307,12 @@ export function AttendanceFeedView({
     es.addEventListener('workforce', () => {
       void loadFeed();
       void loadDirectory();
-      if (selectedEmpId !== null) {
-        void loadSelectedEmployeeFeed(selectedEmpId);
+      const activeEmpId = storyViewerEmpId ?? selectedEmpId;
+      if (activeEmpId !== null) {
+        void loadSelectedEmployeeFeed(
+          activeEmpId,
+          storyViewerEmpId !== null ? 'recent' : scope
+        );
       }
     });
     es.onerror = () => setLiveConnected(false);
@@ -299,7 +320,7 @@ export function AttendanceFeedView({
       es.close();
       setLiveConnected(false);
     };
-  }, [loadFeed, loadDirectory, selectedEmpId, loadSelectedEmployeeFeed]);
+  }, [loadFeed, loadDirectory, selectedEmpId, storyViewerEmpId, scope, loadSelectedEmployeeFeed]);
 
   useEffect(() => {
     if (
@@ -431,18 +452,40 @@ export function AttendanceFeedView({
     const el = storyScrollRef.current;
     if (!el) return;
     const rafId = window.requestAnimationFrame(updateStoryScrollButtons);
+    const timerId = window.setTimeout(updateStoryScrollButtons, 120);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => updateStoryScrollButtons());
       observer.observe(el);
+      if (el.parentElement) observer.observe(el.parentElement);
     }
     window.addEventListener('resize', updateStoryScrollButtons);
+
+    // Allow desktop mouse wheel over the stories rail to slide left/right naturally
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const dominantDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (dominantDelta === 0) return;
+      const canGoRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const canGoLeft = el.scrollLeft > 1;
+      if ((dominantDelta > 0 && canGoRight) || (dominantDelta < 0 && canGoLeft)) {
+        e.preventDefault();
+        el.style.scrollBehavior = 'auto';
+        el.scrollLeft += dominantDelta;
+        el.style.scrollBehavior = '';
+        updateStoryScrollButtons();
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
     return () => {
       window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
       observer?.disconnect();
       window.removeEventListener('resize', updateStoryScrollButtons);
+      el.removeEventListener('wheel', handleWheel);
     };
-  }, [sortedRoster.length, updateStoryScrollButtons]);
+  }, [sortedRoster, updateStoryScrollButtons]);
 
   useEffect(() => {
     const handleMouseMove = (e: globalThis.MouseEvent) => {
@@ -450,11 +493,12 @@ export function AttendanceFeedView({
       const el = storyScrollRef.current;
       if (!el) return;
       const dx = e.clientX - dragStartXRef.current;
-      if (Math.abs(dx) > 6) {
+      if (Math.abs(dx) > 4) {
         didDragStoryRef.current = true;
       }
       if (didDragStoryRef.current) {
         el.scrollLeft = dragStartScrollLeftRef.current - dx;
+        updateStoryScrollButtons();
       }
     };
 
@@ -466,19 +510,20 @@ export function AttendanceFeedView({
         el.style.scrollBehavior = '';
       }
       if (didDragStoryRef.current) {
-        window.setTimeout(() => {
-          didDragStoryRef.current = false;
-        }, 0);
+        lastDragAtRef.current = Date.now();
+        didDragStoryRef.current = false;
       }
     };
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp);
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp);
     };
-  }, []);
+  }, [updateStoryScrollButtons]);
 
   const handleStoryMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -491,6 +536,13 @@ export function AttendanceFeedView({
     el.style.scrollBehavior = 'auto';
   };
 
+  const handleStoryClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (Date.now() - lastDragAtRef.current < 260) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   const scrollStoriesBy = (direction: -1 | 1) => {
     const el = storyScrollRef.current;
     if (!el) return;
@@ -498,18 +550,27 @@ export function AttendanceFeedView({
     el.scrollBy({ left: direction * distance, behavior: 'smooth' });
   };
 
+  const openStoryViewer = useCallback((empId: number) => {
+    setStoryViewerEmpId(empId);
+    setStorySlideIdx(0);
+    setStoryViewerAllDates(false);
+    setSelectedEmpId(empId);
+  }, []);
+
   const handleSelectStoryEmployee = (
     empId: number | null,
     targetEl?: HTMLElement | null
   ) => {
-    if (didDragStoryRef.current) {
+    if (Date.now() - lastDragAtRef.current < 260 || didDragStoryRef.current) {
       didDragStoryRef.current = false;
       return;
     }
-    setSelectedEmpId((prev) => {
-      const next = empId === null ? null : prev === empId ? null : empId;
-      return next;
-    });
+    if (empId === null) {
+      setSelectedEmpId(null);
+      setStoryViewerEmpId(null);
+    } else {
+      openStoryViewer(empId);
+    }
     if (targetEl) {
       targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
@@ -520,7 +581,7 @@ export function AttendanceFeedView({
     const basePosts = selectedEmpId
       ? selectedEmpPosts ?? (feed?.posts || []).filter((post) => post.karyawanId === selectedEmpId)
       : feed?.posts || [];
-    return basePosts.filter((post) => {
+    const matched = basePosts.filter((post) => {
       if (selectedEmpId && post.karyawanId !== selectedEmpId) return false;
       if (!q) return true;
       return (
@@ -533,11 +594,112 @@ export function AttendanceFeedView({
         post.namaSesi.toLowerCase().includes(q)
       );
     });
+    if (selectedEmpId) {
+      return [...matched].sort(
+        (a, b) =>
+          b.tanggal.localeCompare(a.tanggal) ||
+          a.urutanSesi - b.urutanSesi ||
+          a.waktuServer.localeCompare(b.waktuServer)
+      );
+    }
+    return matched;
   }, [feed?.posts, selectedEmpPosts, search, selectedEmpId]);
 
   const selectedPerson = selectedEmpId
     ? sortedRoster.find((r) => r.karyawanId === selectedEmpId) || null
     : null;
+
+  const storyPerson = storyViewerEmpId
+    ? sortedRoster.find((r) => r.karyawanId === storyViewerEmpId) || null
+    : null;
+
+  const storyEmployeeAllPosts = useMemo(() => {
+    if (!storyViewerEmpId) return [];
+    const pool =
+      selectedEmpPosts ??
+      (feed?.posts || []).filter((p) => p.karyawanId === storyViewerEmpId);
+    return pool.filter((p) => p.karyawanId === storyViewerEmpId);
+  }, [storyViewerEmpId, selectedEmpPosts, feed?.posts]);
+
+  const storySlides = useMemo(() => {
+    if (!storyEmployeeAllPosts.length) return [];
+    let chosen = storyEmployeeAllPosts;
+    if (!storyViewerAllDates) {
+      const todayYmd = feed?.tanggal;
+      const hasToday = todayYmd && storyEmployeeAllPosts.some((p) => p.tanggal === todayYmd);
+      const targetDate = hasToday
+        ? todayYmd
+        : storyEmployeeAllPosts.reduce(
+            (latest, p) => (p.tanggal > latest ? p.tanggal : latest),
+            storyEmployeeAllPosts[0].tanggal
+          );
+      chosen = storyEmployeeAllPosts.filter((p) => p.tanggal === targetDate);
+    }
+    return [...chosen].sort(
+      (a, b) =>
+        a.tanggal.localeCompare(b.tanggal) ||
+        a.urutanSesi - b.urutanSesi ||
+        a.waktuServer.localeCompare(b.waktuServer)
+    );
+  }, [storyEmployeeAllPosts, storyViewerAllDates, feed?.tanggal]);
+
+  const activeStorySlide =
+    storySlides.length > 0
+      ? storySlides[Math.min(storySlideIdx, storySlides.length - 1)]
+      : null;
+
+  const storyRosterCandidates = useMemo(
+    () => sortedRoster.filter((r) => r.sessionsCompleted > 0),
+    [sortedRoster]
+  );
+
+  const switchStoryEmployee = useCallback(
+    (delta: -1 | 1) => {
+      if (!storyViewerEmpId) return;
+      const pool = storyRosterCandidates.length > 0 ? storyRosterCandidates : sortedRoster;
+      const curIdx = pool.findIndex((r) => r.karyawanId === storyViewerEmpId);
+      if (curIdx === -1) {
+        if (pool.length > 0) openStoryViewer(pool[0].karyawanId);
+        return;
+      }
+      const nextIdx = curIdx + delta;
+      if (nextIdx < 0 || nextIdx >= pool.length) {
+        setStoryViewerEmpId(null);
+        return;
+      }
+      openStoryViewer(pool[nextIdx].karyawanId);
+    },
+    [storyViewerEmpId, storyRosterCandidates, sortedRoster, openStoryViewer]
+  );
+
+  const navigateStorySlide = useCallback(
+    (delta: -1 | 1) => {
+      if (!storyViewerEmpId) return;
+      if (storySlides.length === 0) {
+        switchStoryEmployee(delta);
+        return;
+      }
+      const safeIdx = Math.min(storySlideIdx, storySlides.length - 1);
+      const nextIdx = safeIdx + delta;
+      if (nextIdx >= 0 && nextIdx < storySlides.length) {
+        setStorySlideIdx(nextIdx);
+        return;
+      }
+      switchStoryEmployee(delta);
+    },
+    [storyViewerEmpId, storySlides.length, storySlideIdx, switchStoryEmployee]
+  );
+
+  useEffect(() => {
+    if (storyViewerEmpId === null || lightboxPost || sharePreview || deleteTargetPost) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStoryViewerEmpId(null);
+      else if (e.key === 'ArrowLeft') navigateStorySlide(-1);
+      else if (e.key === 'ArrowRight') navigateStorySlide(1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [storyViewerEmpId, lightboxPost, sharePreview, deleteTargetPost, navigateStorySlide]);
 
   const lightboxIndex = lightboxPost
     ? filteredPosts.findIndex((p) => p.id === lightboxPost.id)
@@ -568,7 +730,7 @@ export function AttendanceFeedView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-start">
       {/* Main Instagram-Style Feed Column */}
-      <div className="lg:col-span-7 xl:col-span-8">
+      <div className="lg:col-span-7 xl:col-span-8 min-w-0">
         <div className="max-w-[520px] mx-auto w-full space-y-4">
           {/* 1. Instagram Stories Rail */}
           <section
@@ -579,16 +741,16 @@ export function AttendanceFeedView({
               <>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white via-white/80 to-transparent dark:from-slate-900 dark:via-slate-900/80 z-[5]"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white via-white/85 to-transparent dark:from-slate-900 dark:via-slate-900/85 z-[5]"
                 />
                 <button
                   type="button"
                   onClick={() => scrollStoriesBy(-1)}
                   aria-label="Geser daftar karyawan ke kiri"
                   title="Geser ke kiri"
-                  className="absolute left-2 top-[41px] -translate-y-1/2 z-10 w-7 h-7 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-100 shadow-[0_2px_8px_rgba(15,23,42,0.18)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+                  className="absolute left-2 top-[41px] -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-300/90 dark:border-slate-600 text-slate-800 dark:text-slate-100 shadow-[0_3px_10px_rgba(15,23,42,0.22)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
                 </button>
               </>
             )}
@@ -597,16 +759,16 @@ export function AttendanceFeedView({
               <>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white via-white/80 to-transparent dark:from-slate-900 dark:via-slate-900/80 z-[5]"
+                  className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white via-white/85 to-transparent dark:from-slate-900 dark:via-slate-900/85 z-[5]"
                 />
                 <button
                   type="button"
                   onClick={() => scrollStoriesBy(1)}
                   aria-label="Geser daftar karyawan ke kanan"
                   title="Geser ke kanan"
-                  className="absolute right-2 top-[41px] -translate-y-1/2 z-10 w-7 h-7 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-100 shadow-[0_2px_8px_rgba(15,23,42,0.18)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+                  className="absolute right-2 top-[41px] -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-300/90 dark:border-slate-600 text-slate-800 dark:text-slate-100 shadow-[0_3px_10px_rgba(15,23,42,0.22)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-4 h-4 stroke-[2.5]" />
                 </button>
               </>
             )}
@@ -615,6 +777,7 @@ export function AttendanceFeedView({
               ref={storyScrollRef}
               onScroll={updateStoryScrollButtons}
               onMouseDown={handleStoryMouseDown}
+              onClickCapture={handleStoryClickCapture}
               onDragStart={(e) => e.preventDefault()}
               className={`flex items-start gap-3 overflow-x-auto px-3 pt-0.5 pb-1 scrollbar-none scroll-smooth select-none touch-pan-x ${
                 canScrollStoryLeft || canScrollStoryRight
@@ -840,27 +1003,34 @@ export function AttendanceFeedView({
                   <span>
                     Hari ini: {selectedPerson.sessionsCompleted}/{selectedPerson.sessionsTotal} sesi
                     {' · '}
-                    {filteredPosts.length} postingan {scope === 'today' ? 'hari ini' : 'terakhir'}
+                    {filteredPosts.length} postingan (urut dari Sesi 1)
                   </span>
                   {loadingSelectedEmp && (
                     <Loader2 className="w-3 h-3 animate-spin shrink-0 text-brand-600" />
                   )}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openStoryViewer(selectedPerson.karyawanId)}
+                  className="px-2.5 py-1 rounded-lg bg-[#c0392b] hover:bg-[#a93226] text-white text-[11px] font-semibold"
+                >
+                  Lihat Stories (Sesi 1→{selectedPerson.sessionsTotal})
+                </button>
                 <button
                   type="button"
                   onClick={() => setScope((prev) => (prev === 'today' ? 'recent' : 'today'))}
                   className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-brand-200 dark:border-brand-700 text-[11px] font-semibold text-brand-700 dark:text-brand-200 hover:bg-white dark:hover:bg-slate-800"
                 >
-                  {scope === 'today' ? 'Lihat Semua Tanggal' : 'Hari Ini Saja'}
+                  {scope === 'today' ? 'Semua Tanggal' : 'Hari Ini Saja'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedEmpId(null)}
-                  className="text-xs font-semibold text-brand-600 dark:text-brand-300 hover:underline shrink-0"
+                  className="text-xs font-semibold text-brand-600 dark:text-brand-300 hover:underline px-1"
                 >
-                  Tampilkan Semua
+                  Semua
                 </button>
               </div>
             </div>
@@ -2081,6 +2251,328 @@ export function AttendanceFeedView({
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 {deletingPost ? 'Menghapus...' : 'Hapus Postingan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Instagram-Style Attendance Story Viewer Modal (Starts from Sesi 1) */}
+      {storyViewerEmpId !== null && storyPerson && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4"
+          onClick={() => setStoryViewerEmpId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Stories absensi ${storyPerson.namaLengkap}`}
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e: ReactTouchEvent<HTMLDivElement>) => {
+              storyTouchStartXRef.current = e.touches[0]?.clientX ?? null;
+            }}
+            onTouchEnd={(e: ReactTouchEvent<HTMLDivElement>) => {
+              const startX = storyTouchStartXRef.current;
+              storyTouchStartXRef.current = null;
+              if (startX === null) return;
+              const endX = e.changedTouches[0]?.clientX ?? startX;
+              const dx = endX - startX;
+              if (Math.abs(dx) > 45) {
+                navigateStorySlide(dx < 0 ? 1 : -1);
+              }
+            }}
+            className="relative w-full max-w-[440px] max-h-[calc(100dvh-1rem)] bg-slate-900 text-white rounded-3xl border border-white/10 shadow-2xl overflow-hidden flex flex-col"
+          >
+            {/* Segmented IG Progress Bars */}
+            <div className="px-3 pt-3 pb-1.5 flex items-center gap-1.5 shrink-0">
+              {(storySlides.length > 0 ? storySlides : [null]).map((slide, idx) => {
+                const activeIdx = Math.min(storySlideIdx, Math.max(0, storySlides.length - 1));
+                const isDoneOrActive = slide !== null && idx <= activeIdx;
+                return (
+                  <button
+                    key={slide ? slide.id : 'empty'}
+                    type="button"
+                    disabled={!slide}
+                    onClick={() => slide && setStorySlideIdx(idx)}
+                    aria-label={slide ? `Buka Sesi ${slide.urutanSesi}` : 'Kosong'}
+                    className="flex-1 py-1 cursor-pointer group"
+                  >
+                    <span
+                      className={`block h-1 rounded-full transition-all ${
+                        isDoneOrActive
+                          ? 'bg-white'
+                          : 'bg-white/25 group-hover:bg-white/45'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Story Header */}
+            <div className="px-3.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <UserAvatar
+                  karyawanId={storyPerson.karyawanId}
+                  name={storyPerson.namaLengkap}
+                  role={storyPerson.role}
+                  version={storyPerson.fotoProfilUpdatedAt}
+                  size="sm"
+                  previewable={false}
+                  className="!rounded-full !border-white/20"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-white truncate">
+                    {storyPerson.namaLengkap}
+                  </p>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    {activeStorySlide
+                      ? `Sesi ${activeStorySlide.urutanSesi}/${activeStorySlide.sessionsTotalToday} · ${activeStorySlide.jamWib} WIB · ${formatDateLabel(
+                          activeStorySlide.tanggal,
+                          feed?.tanggal
+                        )}`
+                      : `${storyPerson.bidangNama} · ${storyPerson.sessionsCompleted}/${storyPerson.sessionsTotal} sesi hari ini`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {storyEmployeeAllPosts.length > storySlides.length && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoryViewerAllDates(true);
+                      setStorySlideIdx(0);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white/90"
+                  >
+                    Semua Tgl ({storyEmployeeAllPosts.length})
+                  </button>
+                )}
+                {storyViewerAllDates && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoryViewerAllDates(false);
+                      setStorySlideIdx(0);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-brand-600 text-[10px] font-semibold text-white"
+                  >
+                    Tgl Terbaru
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStoryViewerEmpId(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+                  aria-label="Tutup stories"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Story Body */}
+            {loadingSelectedEmp && storySlides.length === 0 ? (
+              <div className="flex-1 min-h-[280px] flex flex-col items-center justify-center gap-2 text-slate-300">
+                <Loader2 className="w-6 h-6 animate-spin text-brand-400" />
+                <p className="text-xs">Memuat semua sesi absensi...</p>
+              </div>
+            ) : activeStorySlide ? (
+              <>
+                {/* Main Media Stage with Left/Right Tap Zones & Floating Arrows */}
+                <div className="relative bg-black flex-none flex items-center justify-center min-h-[220px] max-h-[42dvh] overflow-hidden">
+                  {activeStorySlide.hasFoto && !failedPhotoIds[activeStorySlide.id] ? (
+                    <img
+                      src={getAuthorizedPhotoUrl(activeStorySlide.id)}
+                      alt={`Foto ${activeStorySlide.namaLengkap} ${activeStorySlide.namaSesi}`}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedPhotoIds((prev) => ({
+                          ...prev,
+                          [activeStorySlide.id]: true,
+                        }))
+                      }
+                      className="max-h-[42dvh] w-full object-contain select-none"
+                    />
+                  ) : (
+                    <div className="py-12 px-6 text-center text-slate-400">
+                      <Camera className="w-8 h-8 mx-auto mb-2 opacity-60" />
+                      <p className="text-xs font-semibold text-slate-200">
+                        {activeStorySlide.namaSesi}
+                      </p>
+                      <p className="text-[11px] mt-0.5">Tanpa lampiran foto</p>
+                    </div>
+                  )}
+
+                  {/* Tap Left / Right Invisible Navigation Zones */}
+                  <button
+                    type="button"
+                    onClick={() => navigateStorySlide(-1)}
+                    aria-label="Sesi atau karyawan sebelumnya"
+                    className="absolute inset-y-0 left-0 w-1/3 z-10 cursor-pointer focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => navigateStorySlide(1)}
+                    aria-label="Sesi atau karyawan berikutnya"
+                    className="absolute inset-y-0 right-0 w-1/3 z-10 cursor-pointer focus:outline-none"
+                  />
+
+                  {/* Crisp Floating Arrow Buttons for PC & Mobile */}
+                  <button
+                    type="button"
+                    onClick={() => navigateStorySlide(-1)}
+                    aria-label="Sebelumnya"
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateStorySlide(1)}
+                    aria-label="Berikutnya"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+
+                  {/* Top-Left Timeliness Badge */}
+                  <div className="absolute top-2.5 left-3 z-20 pointer-events-none">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold backdrop-blur-sm ${
+                        activeStorySlide.statusKetepatan === 'TERLAMBAT'
+                          ? 'bg-amber-500/90 text-slate-950'
+                          : 'bg-emerald-500/90 text-slate-950'
+                      }`}
+                    >
+                      {activeStorySlide.statusKetepatan === 'TERLAMBAT'
+                        ? `Terlambat ${activeStorySlide.keterlambatanMenit}m`
+                        : 'Tepat Waktu'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Clickable Session Chips (Sesi 1 -> Sesi 2 -> ...) */}
+                <div className="px-3.5 py-2 border-y border-white/10 bg-slate-950/60 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+                  {storySlides.map((slide, idx) => {
+                    const active = idx === Math.min(storySlideIdx, storySlides.length - 1);
+                    return (
+                      <button
+                        key={slide.id}
+                        type="button"
+                        onClick={() => setStorySlideIdx(idx)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors shrink-0 ${
+                          active
+                            ? 'bg-brand-600 text-white shadow-xs'
+                            : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                        }`}
+                      >
+                        Sesi {slide.urutanSesi} · {slide.jamWib}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Story Details */}
+                <div className="min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-2.5 text-xs">
+                  <div className="rounded-xl border-l-[3px] border-brand-500 bg-white/5 px-3 py-2 text-slate-100 leading-relaxed break-words whitespace-pre-wrap">
+                    {activeStorySlide.deskripsiAktivitas.trim() || 'Melakukan absensi kerja.'}
+                  </div>
+
+                  <div className="rounded-xl bg-white/5 border border-white/10 px-3 py-2 flex items-start justify-between gap-2 text-[11px]">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <MapPin className="w-3.5 h-3.5 text-brand-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white leading-snug">
+                          {activeStorySlide.statusWilayahAbsensi === 'DI_LUAR_WILAYAH'
+                            ? `Di Luar Wilayah${
+                                activeStorySlide.wilayahTerdeteksiNama
+                                  ? ` · ${activeStorySlide.wilayahTerdeteksiNama}`
+                                  : ''
+                              }`
+                            : activeStorySlide.kantorValidasiNama || activeStorySlide.kantorNama}
+                        </p>
+                        {(activeStorySlide.lokasiAktualAlamat ||
+                          activeStorySlide.kantorAlamat) && (
+                          <p className="text-slate-300 mt-0.5 break-words">
+                            {activeStorySlide.lokasiAktualAlamat ||
+                              activeStorySlide.kantorAlamat}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {activeStorySlide.lat !== null && activeStorySlide.lng !== null && (
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${activeStorySlide.lat},${activeStorySlide.lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Navigation className="w-3 h-3" />
+                        Maps
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 min-h-[260px] flex flex-col items-center justify-center p-6 text-center text-slate-300 space-y-2">
+                <Camera className="w-8 h-8 text-slate-500" />
+                <p className="text-sm font-semibold text-white">
+                  Belum Ada Riwayat Absensi
+                </p>
+                <p className="text-xs text-slate-400 max-w-xs">
+                  {storyPerson.namaLengkap} belum memiliki postingan absensi yang tercatat.
+                </p>
+              </div>
+            )}
+
+            {/* Story Viewer Footer Actions */}
+            <div className="px-3.5 py-2.5 border-t border-white/10 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => switchStoryEmployee(-1)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Orang Sblm
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                {activeStorySlide && (
+                  <button
+                    type="button"
+                    disabled={sharingPostId !== null}
+                    onClick={() => {
+                      const postToShare = activeStorySlide;
+                      setStoryViewerEmpId(null);
+                      void handleSharePost(postToShare);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Bagikan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedEmpId(storyPerson.karyawanId);
+                    setStoryViewerEmpId(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-[11px] font-semibold"
+                >
+                  Lihat di Linimasa
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => switchStoryEmployee(1)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                Orang Brkt
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
