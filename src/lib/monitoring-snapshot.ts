@@ -104,8 +104,12 @@ const CONTENT_X = 68;
 const CONTENT_W = WIDTH - CONTENT_X * 2;
 const ROW_H = 84;
 const OFFICE_HEADER_H = 54;
-// Safe maximum pixel height across desktop & mobile browsers (including iOS Safari).
-const MAX_SAFE_CANVAS_HEIGHT = 14400;
+// Target crisp 2x Retina HD output (2160px wide) while respecting browser canvas limits.
+const TARGET_HD_SCALE = 2;
+const MAX_SAFE_CANVAS_HEIGHT_DESKTOP = 16384;
+const MAX_SAFE_CANVAS_HEIGHT_IOS = 12000;
+const MAX_SAFE_CANVAS_AREA_DESKTOP = 32_000_000;
+const MAX_SAFE_CANVAS_AREA_IOS = 16_000_000;
 
 const FONT_SANS =
   '"Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
@@ -437,7 +441,7 @@ export async function createMonitoringCheckInImage(
     try {
       await Promise.race([
         document.fonts.ready,
-        new Promise((resolve) => window.setTimeout(resolve, 400)),
+        new Promise((resolve) => window.setTimeout(resolve, 800)),
       ]);
     } catch {
       // Safe fallback to system fonts.
@@ -481,27 +485,39 @@ export async function createMonitoringCheckInImage(
     cardBottomPad;
   const logicalHeight = cardH + CARD_Y * 2;
 
-  const renderScale =
-    logicalHeight > MAX_SAFE_CANVAS_HEIGHT ? MAX_SAFE_CANVAS_HEIGHT / logicalHeight : 1;
+  const isIos =
+    typeof navigator !== 'undefined' && /iPad|iPhone|iPod/i.test(navigator.userAgent);
+  const maxSafeHeight = isIos
+    ? MAX_SAFE_CANVAS_HEIGHT_IOS
+    : MAX_SAFE_CANVAS_HEIGHT_DESKTOP;
+  const maxSafeArea = isIos ? MAX_SAFE_CANVAS_AREA_IOS : MAX_SAFE_CANVAS_AREA_DESKTOP;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(WIDTH * renderScale);
-  canvas.height = Math.round(logicalHeight * renderScale);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Browser tidak mendukung pembuatan gambar laporan monitoring.');
-
-  if (renderScale !== 1) {
-    ctx.scale(renderScale, renderScale);
-  }
+  const heightCapScale = maxSafeHeight / logicalHeight;
+  const areaCapScale = Math.sqrt(maxSafeArea / (WIDTH * logicalHeight));
+  const idealScale = Math.min(TARGET_HD_SCALE, heightCapScale, areaCapScale);
 
   const logo = await loadImageFromUrl(buildApiUrl('/api/v1/assets/logo'));
 
-  // 1. Soft slate canvas background.
-  const bgGrad = ctx.createLinearGradient(0, 0, WIDTH, logicalHeight);
-  bgGrad.addColorStop(0, '#f8fafc');
-  bgGrad.addColorStop(1, '#e2e8f0');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, WIDTH, logicalHeight);
+  const renderAtScale = async (renderScale: number): Promise<Blob | null> => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(WIDTH * renderScale));
+    canvas.height = Math.max(1, Math.round(logicalHeight * renderScale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser tidak mendukung pembuatan gambar laporan monitoring.');
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (renderScale !== 1) {
+      ctx.scale(renderScale, renderScale);
+    }
+
+    // 1. Soft slate canvas background.
+    const bgGrad = ctx.createLinearGradient(0, 0, WIDTH, logicalHeight);
+    bgGrad.addColorStop(0, '#f8fafc');
+    bgGrad.addColorStop(1, '#e2e8f0');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, WIDTH, logicalHeight);
 
   // Main rounded white card with subtle elevation shadow.
   ctx.save();
@@ -1023,12 +1039,28 @@ export async function createMonitoringCheckInImage(
   );
   ctx.textAlign = 'left';
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((value) => {
-      if (value) resolve(value);
-      else reject(new Error('Gagal membuat file gambar laporan jam masuk.'));
-    }, 'image/png');
+  return new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((value) => resolve(value), 'image/png');
   });
+  };
+
+  const scaleCandidates = Array.from(
+    new Set([
+      idealScale,
+      Math.min(1.5, idealScale),
+      Math.min(1, heightCapScale),
+    ])
+  ).filter((s) => s > 0);
+
+  let blob: Blob | null = null;
+  for (const scaleCandidate of scaleCandidates) {
+    blob = await renderAtScale(scaleCandidate);
+    if (blob && blob.size > 0) break;
+  }
+
+  if (!blob || blob.size === 0) {
+    throw new Error('Gagal membuat file gambar laporan jam masuk.');
+  }
 
   const rawSlug = (input.fileNameSlug || input.regionName || '')
     .toLowerCase()
