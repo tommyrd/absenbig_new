@@ -300,7 +300,7 @@ test('3. Kebijakan Sesi: ALL levels (DEFAULT, BIDANG, KARYAWAN), validation, tog
   });
   assert.equal(toggleOn.status, 200);
 
-  // Create & delete an extra BIDANG policy to verify DELETE works cleanly
+  // Create & delete an extra DEFAULT policy to verify DELETE works cleanly
   const tempPol = await apiJson<{ id: number }>('/api/v1/policies', {
     method: 'POST',
     token: adminToken,
@@ -319,6 +319,116 @@ test('3. Kebijakan Sesi: ALL levels (DEFAULT, BIDANG, KARYAWAN), validation, tog
   });
   assert.equal(delPol.status, 200);
   assert.ok(bidangPolicyId > 0);
+
+  // WILAYAH OPERASIONAL policy: reject invalid region, create region & policy, verify resolution & cleanup
+  const badWilayahPol = await apiJson<{ error: string }>('/api/v1/policies', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      level: 'WILAYAH',
+      wilayah_id: 99999,
+      nama: 'Policy Wilayah Tidak Ada',
+      jumlah_sesi: 2,
+      min_sesi_hadir: 1,
+    },
+  });
+  assert.equal(badWilayahPol.status, 400);
+
+  const regionRes = await apiJson<{ id: number }>('/api/v1/master/regions', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      kode: 'WLY-PTK',
+      nama: 'Wilayah Pontianak Kota',
+      kota_kabupaten: 'Kota Pontianak',
+      provinsi: 'Kalimantan Barat',
+      aktif: 1,
+    },
+  });
+  assert.equal(regionRes.status, 201);
+  const regionId = regionRes.data.id;
+
+  const createWilayahPol = await apiJson<{ id: number }>('/api/v1/policies', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      level: 'WILAYAH',
+      wilayah_id: regionId,
+      nama: 'Kebijakan Wilayah Pontianak (1 Sesi)',
+      jumlah_sesi: 1,
+      min_sesi_hadir: 1,
+      toleransi_terlambat_menit: 15,
+      berlaku_mulai: '2026-01-01',
+      sesi: [
+        { urutan: 1, nama: 'Sesi 1 Masuk Pontianak', jam_mulai: '07:30', jam_selesai: '09:30', wajib_foto: 1, wajib_aktivitas: 0, aktif: 1 },
+      ],
+    },
+  });
+  assert.equal(createWilayahPol.status, 201);
+  const wilayahPolId = createWilayahPol.data.id;
+
+  // Listed policy includes wilayah_nama
+  const listWithWilayah = await apiJson<{
+    items: Array<{ id: number; level: string; wilayah_id?: number | null; wilayah_nama?: string | null }>;
+  }>('/api/v1/policies', { token: adminToken });
+  const createdWilayahItem = listWithWilayah.data.items.find((item) => item.id === wilayahPolId);
+  assert.ok(createdWilayahItem);
+  assert.equal(createdWilayahItem.level, 'WILAYAH');
+  assert.equal(createdWilayahItem.wilayah_id, regionId);
+  assert.equal(createdWilayahItem.wilayah_nama, 'Wilayah Pontianak Kota');
+
+  // Cannot delete region while referenced by a regional policy
+  const blockRegionDelete = await apiJson<{ error: string }>(`/api/v1/master/regions/${regionId}`, {
+    method: 'DELETE',
+    token: adminToken,
+  });
+  assert.equal(blockRegionDelete.status, 409);
+
+  // Assign Fajar temporarily to region -> while KARYAWAN policy is inactive, WILAYAH overrides BIDANG
+  const db = getDb();
+  const prevFajarPlacement = db
+    .prepare(`SELECT wilayah_penempatan_id FROM karyawan WHERE id = ?`)
+    .get(fajarKaryawanId) as { wilayah_penempatan_id: number | null };
+  db.prepare(`UPDATE karyawan SET wilayah_penempatan_id = ? WHERE id = ?`).run(regionId, fajarKaryawanId);
+
+  try {
+    // KARYAWAN still overrides WILAYAH
+    const withEmpOverride = await apiJson<{ day: { policySnapshot: { level: string } } }>(
+      '/api/v1/attendance/today',
+      { token: fajarToken }
+    );
+    assert.equal(withEmpOverride.data.day.policySnapshot.level, 'KARYAWAN');
+
+    // Disable KARYAWAN -> resolves to WILAYAH (1 session) instead of BIDANG
+    await apiJson(`/api/v1/policies/${empPolicyId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { aktif: 0 },
+    });
+    const resolvedWilayah = await apiJson<{
+      day: { policySnapshot: { level: string; policyName: string; jumlahSesi: number } };
+    }>('/api/v1/attendance/today', { token: fajarToken });
+    assert.equal(resolvedWilayah.data.day.policySnapshot.level, 'WILAYAH');
+    assert.equal(resolvedWilayah.data.day.policySnapshot.jumlahSesi, 1);
+
+    // Re-enable KARYAWAN for subsequent Attendance Test #4
+    await apiJson(`/api/v1/policies/${empPolicyId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { aktif: 1 },
+    });
+  } finally {
+    db.prepare(`UPDATE karyawan SET wilayah_penempatan_id = ? WHERE id = ?`).run(
+      prevFajarPlacement.wilayah_penempatan_id ?? null,
+      fajarKaryawanId
+    );
+    await apiJson(`/api/v1/policies/${wilayahPolId}`, { method: 'DELETE', token: adminToken });
+    const cleanupRegion = await apiJson<{ ok: boolean }>(`/api/v1/master/regions/${regionId}`, {
+      method: 'DELETE',
+      token: adminToken,
+    });
+    assert.equal(cleanupRegion.status, 200);
+  }
 });
 
 test('4. Attendance flow: geofence, accuracy, camera-only, flexible S2, strict S3, optional photo, & feed', async () => {

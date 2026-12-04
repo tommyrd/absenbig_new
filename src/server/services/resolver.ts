@@ -104,12 +104,27 @@ function hydratePolicy(
   };
 }
 
+function getEmployeeEffectiveWilayahId(db: DatabaseSync, karyawan: Karyawan): number | null {
+  if (karyawan.wilayah_penempatan_id && Number(karyawan.wilayah_penempatan_id) > 0) {
+    return Number(karyawan.wilayah_penempatan_id);
+  }
+  if (karyawan.kantor_id && Number(karyawan.kantor_id) > 0) {
+    const row = db
+      .prepare(`SELECT wilayah_id FROM kantor WHERE id = ?`)
+      .get(karyawan.kantor_id) as { wilayah_id: number | null } | undefined;
+    if (row?.wilayah_id && Number(row.wilayah_id) > 0) {
+      return Number(row.wilayah_id);
+    }
+  }
+  return null;
+}
+
 export function getEffectivePolicy(
   db: DatabaseSync,
   karyawan: Karyawan,
   tanggal: string
 ): (KebijakanAbsensi & { sesiList: SesiConfig[] }) | null {
-  // Priority: KARYAWAN -> BIDANG -> DEFAULT, strictly effective <= tanggal
+  // Priority: KARYAWAN -> WILAYAH -> BIDANG -> DEFAULT, strictly effective <= tanggal
   const empPolicy = db
     .prepare(
       `SELECT * FROM kebijakan_absensi
@@ -119,6 +134,19 @@ export function getEffectivePolicy(
     .get(karyawan.id, tanggal) as KebijakanAbsensi | undefined;
 
   if (empPolicy) return hydratePolicy(db, empPolicy);
+
+  const wilayahId = getEmployeeEffectiveWilayahId(db, karyawan);
+  if (wilayahId !== null) {
+    const wilayahPolicy = db
+      .prepare(
+        `SELECT * FROM kebijakan_absensi
+         WHERE aktif = 1 AND level = 'WILAYAH' AND wilayah_id = ? AND berlaku_mulai <= ?
+         ORDER BY berlaku_mulai DESC, id DESC LIMIT 1`
+      )
+      .get(wilayahId, tanggal) as KebijakanAbsensi | undefined;
+
+    if (wilayahPolicy) return hydratePolicy(db, wilayahPolicy);
+  }
 
   const bidangPolicy = db
     .prepare(
@@ -148,7 +176,7 @@ export function getUpcomingPolicy(
   karyawan: Karyawan,
   tanggal: string
 ): (KebijakanAbsensi & { sesiList: SesiConfig[] }) | null {
-  // Earliest scheduled future policy matching this employee (priority: KARYAWAN -> BIDANG -> DEFAULT)
+  // Earliest scheduled future policy matching this employee (priority: KARYAWAN -> WILAYAH -> BIDANG -> DEFAULT)
   const empUpcoming = db
     .prepare(
       `SELECT * FROM kebijakan_absensi
@@ -158,6 +186,19 @@ export function getUpcomingPolicy(
     .get(karyawan.id, tanggal) as KebijakanAbsensi | undefined;
 
   if (empUpcoming) return hydratePolicy(db, empUpcoming);
+
+  const wilayahId = getEmployeeEffectiveWilayahId(db, karyawan);
+  if (wilayahId !== null) {
+    const wilayahUpcoming = db
+      .prepare(
+        `SELECT * FROM kebijakan_absensi
+         WHERE aktif = 1 AND level = 'WILAYAH' AND wilayah_id = ? AND berlaku_mulai > ?
+         ORDER BY berlaku_mulai ASC, id DESC LIMIT 1`
+      )
+      .get(wilayahId, tanggal) as KebijakanAbsensi | undefined;
+
+    if (wilayahUpcoming) return hydratePolicy(db, wilayahUpcoming);
+  }
 
   const bidangUpcoming = db
     .prepare(

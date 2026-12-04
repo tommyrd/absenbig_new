@@ -580,6 +580,73 @@ const MIGRATIONS: MigrationDef[] = [
       }
     },
   },
+  {
+    version: '019',
+    name: 'regional_attendance_policies',
+    disableForeignKeys: true,
+    up(db) {
+      const policyTable = db
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kebijakan_absensi'`)
+        .get() as { sql?: string } | undefined;
+
+      if (policyTable?.sql) {
+        const hasWilayahCol = hasColumn(db, 'kebijakan_absensi', 'wilayah_id');
+        const hasWilayahCheck = /'WILAYAH'/i.test(policyTable.sql);
+
+        if (!hasWilayahCol || !hasWilayahCheck) {
+          const selectWilayahExpr = hasWilayahCol ? 'wilayah_id' : 'NULL';
+          db.exec(`
+            CREATE TABLE kebijakan_absensi_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              level TEXT NOT NULL CHECK(level IN ('DEFAULT','WILAYAH','BIDANG','KARYAWAN')),
+              wilayah_id INTEGER REFERENCES wilayah_operasional(id),
+              bidang_id INTEGER REFERENCES bidang_kerja(id),
+              karyawan_id INTEGER REFERENCES karyawan(id),
+              nama TEXT NOT NULL,
+              jumlah_sesi INTEGER NOT NULL CHECK(jumlah_sesi IN (1,2,3,4)),
+              min_sesi_hadir INTEGER NOT NULL,
+              toleransi_terlambat_menit INTEGER NOT NULL DEFAULT 15,
+              aturan_lokasi TEXT NOT NULL DEFAULT 'SESI_PERTAMA_KANTOR',
+              wajib_foto_semua_sesi INTEGER NOT NULL DEFAULT 1,
+              wajib_aktivitas_sesi_lanjut INTEGER NOT NULL DEFAULT 1,
+              libur_dihitung_masuk INTEGER NOT NULL DEFAULT 1,
+              off_pengganti_dihitung_masuk INTEGER NOT NULL DEFAULT 1,
+              izin_dihitung_masuk INTEGER NOT NULL DEFAULT 0,
+              sakit_dihitung_masuk INTEGER NOT NULL DEFAULT 1,
+              cuti_dihitung_masuk INTEGER NOT NULL DEFAULT 1,
+              berlaku_mulai TEXT NOT NULL,
+              aktif INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL
+            );
+
+            INSERT INTO kebijakan_absensi_new (
+              id, level, wilayah_id, bidang_id, karyawan_id, nama, jumlah_sesi, min_sesi_hadir,
+              toleransi_terlambat_menit, aturan_lokasi, wajib_foto_semua_sesi, wajib_aktivitas_sesi_lanjut,
+              libur_dihitung_masuk, off_pengganti_dihitung_masuk, izin_dihitung_masuk,
+              sakit_dihitung_masuk, cuti_dihitung_masuk, berlaku_mulai, aktif, created_at
+            )
+            SELECT
+              id, level, ${selectWilayahExpr}, bidang_id, karyawan_id, nama, jumlah_sesi, min_sesi_hadir,
+              toleransi_terlambat_menit, COALESCE(aturan_lokasi, 'SESI_PERTAMA_KANTOR'),
+              wajib_foto_semua_sesi, wajib_aktivitas_sesi_lanjut,
+              libur_dihitung_masuk, off_pengganti_dihitung_masuk, izin_dihitung_masuk,
+              sakit_dihitung_masuk, cuti_dihitung_masuk, berlaku_mulai, aktif, created_at
+            FROM kebijakan_absensi;
+
+            DROP TABLE kebijakan_absensi;
+            ALTER TABLE kebijakan_absensi_new RENAME TO kebijakan_absensi;
+          `);
+        }
+
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_kebijakan_wilayah ON kebijakan_absensi(wilayah_id);`);
+      }
+
+      const violations = db.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length > 0) {
+        throw new Error('Migrasi kebijakan sesi berbasis wilayah menghasilkan pelanggaran foreign key.');
+      }
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): string[] {

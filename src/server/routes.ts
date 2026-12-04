@@ -2678,10 +2678,11 @@ export function registerApiRoutes(app: Express) {
         `SELECT COUNT(*) AS total FROM karyawan k WHERE k.wilayah_penempatan_id = ? AND COALESCE(k.is_system_archive, 0) = 0 AND ${KARYAWAN_ONLY_SQL}`,
         id
       ),
+      jumlah_kebijakan: countMasterReferences('SELECT COUNT(*) AS total FROM kebijakan_absensi WHERE wilayah_id = ?', id),
     };
     return {
       ...usage,
-      can_delete: usage.jumlah_kantor === 0 && usage.jumlah_karyawan === 0,
+      can_delete: usage.jumlah_kantor === 0 && usage.jumlah_karyawan === 0 && usage.jumlah_kebijakan === 0,
     };
   };
 
@@ -3022,7 +3023,7 @@ export function registerApiRoutes(app: Express) {
     const usage = getRegionDeletionUsage(id);
     if (!usage.can_delete) {
       res.status(409).json({
-        error: 'Wilayah operasional tidak dapat dihapus karena masih terhubung ke kantor atau karyawan.',
+        error: 'Wilayah operasional tidak dapat dihapus karena masih terhubung ke kantor, karyawan, atau kebijakan sesi.',
         references: usage,
       });
       return;
@@ -4158,11 +4159,21 @@ export function registerApiRoutes(app: Express) {
   app.get('/api/v1/policies', requireRole('ADMIN', 'SUPERADMIN'), (_req: Request, res: Response) => {
     const policies = db
       .prepare(
-        `SELECT p.*, b.nama as bidang_nama, k.nama_lengkap as karyawan_nama
+        `SELECT p.*,
+                w.nama as wilayah_nama,
+                w.kota_kabupaten as wilayah_kota,
+                b.nama as bidang_nama,
+                k.nama_lengkap as karyawan_nama
          FROM kebijakan_absensi p
+         LEFT JOIN wilayah_operasional w ON p.wilayah_id = w.id
          LEFT JOIN bidang_kerja b ON p.bidang_id = b.id
          LEFT JOIN karyawan k ON p.karyawan_id = k.id
-         ORDER BY CASE p.level WHEN 'DEFAULT' THEN 1 WHEN 'BIDANG' THEN 2 ELSE 3 END, p.id DESC`
+         ORDER BY CASE p.level
+           WHEN 'DEFAULT' THEN 1
+           WHEN 'BIDANG' THEN 2
+           WHEN 'WILAYAH' THEN 3
+           ELSE 4
+         END, p.id DESC`
       )
       .all() as unknown as KebijakanAbsensi[];
 
@@ -4227,8 +4238,8 @@ export function registerApiRoutes(app: Express) {
   app.post('/api/v1/policies', requireRole('ADMIN', 'SUPERADMIN'), (req: AuthenticatedRequest, res: Response) => {
     const body = req.body as Partial<KebijakanAbsensi> & { sesi?: SesiConfig[] };
     const level = body.level || 'BIDANG';
-    if (!['DEFAULT', 'BIDANG', 'KARYAWAN'].includes(level)) {
-      res.status(400).json({ error: 'Level kebijakan harus DEFAULT, BIDANG, atau KARYAWAN.' });
+    if (!['DEFAULT', 'WILAYAH', 'BIDANG', 'KARYAWAN'].includes(level)) {
+      res.status(400).json({ error: 'Level kebijakan harus DEFAULT, WILAYAH, BIDANG, atau KARYAWAN.' });
       return;
     }
     const jumlahSesi = Number(body.jumlah_sesi);
@@ -4237,9 +4248,21 @@ export function registerApiRoutes(app: Express) {
       return;
     }
 
+    let wilayahId: number | null = null;
     let bidangId: number | null = null;
     let karyawanId: number | null = null;
-    if (level === 'BIDANG') {
+    if (level === 'WILAYAH') {
+      wilayahId = Number(body.wilayah_id);
+      const regionRow = Number.isInteger(wilayahId) && wilayahId > 0
+        ? (db.prepare(`SELECT id, aktif FROM wilayah_operasional WHERE id = ?`).get(wilayahId) as
+            | { id: number; aktif: number }
+            | undefined)
+        : undefined;
+      if (!regionRow || regionRow.aktif !== 1) {
+        res.status(400).json({ error: 'Wilayah operasional wajib dipilih dan masih aktif.' });
+        return;
+      }
+    } else if (level === 'BIDANG') {
       bidangId = Number(body.bidang_id);
       if (!Number.isInteger(bidangId) || !db.prepare(`SELECT id FROM bidang_kerja WHERE id = ?`).get(bidangId)) {
         res.status(400).json({ error: 'Bidang kerja wajib dipilih dan valid.' });
@@ -4275,14 +4298,15 @@ export function registerApiRoutes(app: Express) {
       const info = db
         .prepare(
           `INSERT INTO kebijakan_absensi (
-            level, bidang_id, karyawan_id, nama, jumlah_sesi, min_sesi_hadir,
+            level, wilayah_id, bidang_id, karyawan_id, nama, jumlah_sesi, min_sesi_hadir,
             toleransi_terlambat_menit, aturan_lokasi, wajib_foto_semua_sesi, wajib_aktivitas_sesi_lanjut,
             libur_dihitung_masuk, off_pengganti_dihitung_masuk, izin_dihitung_masuk,
             sakit_dihitung_masuk, cuti_dihitung_masuk, berlaku_mulai, aktif, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
         )
         .run(
           level,
+          wilayahId,
           bidangId,
           karyawanId,
           body.nama.trim(),
@@ -4324,7 +4348,14 @@ export function registerApiRoutes(app: Express) {
         targetEntity: 'kebijakan_absensi',
         targetId: policyId,
         karyawanId,
-        after: { ...body, level, bidang_id: bidangId, karyawan_id: karyawanId, berlaku_mulai: berlakuMulai },
+        after: {
+          ...body,
+          level,
+          wilayah_id: wilayahId,
+          bidang_id: bidangId,
+          karyawan_id: karyawanId,
+          berlaku_mulai: berlakuMulai,
+        },
       });
       db.exec('COMMIT');
       broadcastWorkforceUpdate('POLICY_UPDATED');

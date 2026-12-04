@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, CheckCircle2, Edit3, Plus, Power, ShieldCheck, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { getServerWibDateString } from '../../lib/server-clock-client';
-import type { AttendanceLocationRule, BidangKerja, Karyawan, KebijakanAbsensi, PolicyLevel, SesiConfig } from '../../shared/types';
+import type { AttendanceLocationRule, BidangKerja, Karyawan, KebijakanAbsensi, PolicyLevel, SesiConfig, WilayahOperasional } from '../../shared/types';
 
 function makeDefaultSesi(count: number, wajibFoto = true, wajibAktivitas = true): SesiConfig[] {
   return Array.from({ length: count }).map((_, i) => ({
@@ -18,6 +18,7 @@ function makeDefaultSesi(count: number, wajibFoto = true, wajibAktivitas = true)
 
 export function AdminPolicyTab() {
   const [policies, setPolicies] = useState<KebijakanAbsensi[]>([]);
+  const [regionList, setRegionList] = useState<WilayahOperasional[]>([]);
   const [bidangList, setBidangList] = useState<BidangKerja[]>([]);
   const [employees, setEmployees] = useState<Karyawan[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +30,8 @@ export function AdminPolicyTab() {
   const [editing, setEditing] = useState<KebijakanAbsensi | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [form, setForm] = useState({
-    level: 'BIDANG' as PolicyLevel,
+    level: 'WILAYAH' as PolicyLevel,
+    wilayah_id: 0,
     bidang_id: 1,
     karyawan_id: 0,
     nama: '',
@@ -53,12 +55,14 @@ export function AdminPolicyTab() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [p, b, e] = await Promise.all([
+      const [p, r, b, e] = await Promise.all([
         apiFetch<{ items: KebijakanAbsensi[] }>('/api/v1/policies'),
+        apiFetch<{ items: WilayahOperasional[] }>('/api/v1/master/regions'),
         apiFetch<{ items: BidangKerja[] }>('/api/v1/master/bidang'),
         apiFetch<{ items: Karyawan[] }>('/api/v1/master/employees'),
       ]);
       setPolicies(p.items);
+      setRegionList(r.items);
       setBidangList(b.items);
       setEmployees(e.items);
     } catch (err) {
@@ -75,11 +79,14 @@ export function AdminPolicyTab() {
     void loadAll();
   }, [loadAll]);
 
+  const activeRegions = regionList.filter((r) => Number(r.aktif) === 1);
+
   const openCreate = () => {
     setEditing(null);
     setModalError(null);
     setForm({
-      level: 'BIDANG',
+      level: activeRegions.length > 0 ? 'WILAYAH' : 'BIDANG',
+      wilayah_id: activeRegions[0]?.id ?? 0,
       bidang_id: bidangList[0]?.id ?? 1,
       karyawan_id: employees[0]?.id ?? 0,
       nama: '',
@@ -108,6 +115,7 @@ export function AdminPolicyTab() {
     const wajibAktivitas = Boolean(p.wajib_aktivitas_sesi_lanjut);
     setForm({
       level: p.level,
+      wilayah_id: p.wilayah_id ?? (activeRegions[0]?.id ?? 0),
       bidang_id: p.bidang_id ?? (bidangList[0]?.id ?? 1),
       karyawan_id: p.karyawan_id ?? (employees[0]?.id ?? 0),
       nama: p.nama,
@@ -211,6 +219,11 @@ export function AdminPolicyTab() {
     e.preventDefault();
     setModalError(null);
 
+    if (!editing && form.level === 'WILAYAH' && (!form.wilayah_id || form.wilayah_id <= 0)) {
+      setModalError('Silakan pilih Wilayah Operasional aktif terlebih dahulu.');
+      return;
+    }
+
     for (let i = 0; i < form.sesi.length; i++) {
       const s = form.sesi[i];
       if (!s.nama.trim()) {
@@ -256,6 +269,10 @@ export function AdminPolicyTab() {
     if (p.level === 'KARYAWAN') {
       return `Target Individu: ${p.karyawan_nama || 'Karyawan'}`;
     }
+    if (p.level === 'WILAYAH') {
+      const kota = p.wilayah_kota ? ` (${p.wilayah_kota})` : '';
+      return `Target Wilayah Operasional: ${p.wilayah_nama || 'Wilayah'}${kota}`;
+    }
     if (p.level === 'BIDANG') {
       return `Target Kelompok Bidang: ${p.bidang_nama || 'Bidang Kerja'}`;
     }
@@ -270,7 +287,7 @@ export function AdminPolicyTab() {
             Kebijakan Sesi & Aturan Payroll
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Hierarki prioritas resolver: Kebijakan Karyawan → Kebijakan Bidang → Kebijakan Default.
+            Hierarki prioritas resolver: Kebijakan Karyawan → Kebijakan Wilayah Operasional → Kebijakan Bidang → Kebijakan Default.
           </p>
         </div>
         <button
@@ -288,7 +305,7 @@ export function AdminPolicyTab() {
           Cara Kerja Target &amp; Tanggal Berlaku Mulai
         </p>
         <p>
-          • <strong>Target Kelompok / Individu:</strong> Pilih <strong>Bidang Kerja</strong> untuk seluruh anggota satu bidang, atau <strong>Individu Karyawan</strong> untuk 1 orang tertentu. Prioritas: <strong>Individu &gt; Bidang Kerja &gt; Default Perusahaan</strong>.
+          • <strong>Target Kelompok / Wilayah / Individu:</strong> Pilih <strong>Wilayah Operasional</strong> untuk seluruh karyawan di wilayah penempatan tersebut, <strong>Bidang Kerja</strong> untuk satu bidang, atau <strong>Individu Karyawan</strong> untuk 1 orang tertentu. Prioritas: <strong>Individu &gt; Wilayah Operasional &gt; Bidang Kerja &gt; Default Perusahaan</strong>.
         </p>
         <p>
           • <strong>Tanggal Berlaku Mulai:</strong> Kebijakan hanya aktif sejak tanggal tersebut. Sebelum tanggal berlaku tiba, karyawan akan mengikuti kebijakan aktif dengan prioritas di bawahnya (mis. <strong>Default Perusahaan</strong>), atau <strong>tidak menampilkan sesi absen</strong> jika semua kebijakan yang berlaku untuk karyawan tersebut belum mencapai tanggal mulai.
@@ -534,14 +551,50 @@ export function AdminPolicyTab() {
                     </label>
                     <select
                       value={form.level}
-                      onChange={(e) => setForm({ ...form, level: e.target.value as PolicyLevel })}
+                      onChange={(e) => {
+                        const nextLevel = e.target.value as PolicyLevel;
+                        setForm({
+                          ...form,
+                          level: nextLevel,
+                          wilayah_id:
+                            nextLevel === 'WILAYAH' && (!form.wilayah_id || form.wilayah_id <= 0)
+                              ? (activeRegions[0]?.id ?? 0)
+                              : form.wilayah_id,
+                        });
+                      }}
                       className="w-full min-h-[44px] sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                     >
+                      <option value="WILAYAH">WILAYAH OPERASIONAL</option>
                       <option value="BIDANG">BIDANG KERJA</option>
                       <option value="KARYAWAN">INDIVIDU KARYAWAN</option>
                       <option value="DEFAULT">DEFAULT PERUSAHAAN</option>
                     </select>
                   </div>
+                  {form.level === 'WILAYAH' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Pilih Wilayah Operasional
+                      </label>
+                      {activeRegions.length === 0 ? (
+                        <div className="min-h-[44px] sm:h-10 px-3 py-2 text-xs rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 flex items-center">
+                          Belum ada wilayah operasional aktif.
+                        </div>
+                      ) : (
+                        <select
+                          value={form.wilayah_id}
+                          onChange={(e) => setForm({ ...form, wilayah_id: Number(e.target.value) })}
+                          className="w-full min-h-[44px] sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                        >
+                          {activeRegions.map((reg) => (
+                            <option key={reg.id} value={reg.id}>
+                              {reg.nama}
+                              {reg.kota_kabupaten ? ` · ${reg.kota_kabupaten}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
                   {form.level === 'BIDANG' && (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

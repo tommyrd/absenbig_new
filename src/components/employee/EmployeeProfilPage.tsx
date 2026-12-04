@@ -142,7 +142,19 @@ export function EmployeeProfilPage({
                       {myDay.policySnapshot.policyName}
                     </p>
                     <p className="text-slate-500 dark:text-slate-400 mt-1">
-                      Tingkat Prioritas: <strong>{myDay.policySnapshot.level}</strong> · Minimum hadir:{' '}
+                      Tingkat Prioritas:{' '}
+                      <strong>
+                        {myDay.policySnapshot.level === 'WILAYAH'
+                          ? 'Wilayah Operasional'
+                          : myDay.policySnapshot.level === 'BIDANG'
+                            ? 'Bidang Kerja'
+                            : myDay.policySnapshot.level === 'KARYAWAN'
+                              ? 'Individu Karyawan'
+                              : myDay.policySnapshot.level === 'DEFAULT'
+                                ? 'Default Perusahaan'
+                                : myDay.policySnapshot.level}
+                      </strong>{' '}
+                      · Minimum hadir:{' '}
                       <strong className="font-mono text-slate-900 dark:text-slate-100">
                         {myDay.policySnapshot.minSesiHadir}/{myDay.policySnapshot.jumlahSesi}
                       </strong>{' '}

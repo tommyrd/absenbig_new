@@ -116,6 +116,7 @@ test('Migration detaches legacy Superadmin from employees and archives its old p
       '016_employee_specific_holidays',
       '017_employee_offboarding_columns',
       '018_operational_regions_and_employee_placement',
+      '019_regional_attendance_policies',
     ]);
 
     const ownerAccount = db.prepare(
@@ -326,6 +327,72 @@ test('Policy Hierarchy resolves KARYAWAN > BIDANG > DEFAULT', () => {
   assert.ok(defaultPolicy);
   assert.equal(defaultPolicy.level, 'DEFAULT');
   assert.equal(defaultPolicy.jumlah_sesi, 4);
+});
+
+test('Policy Hierarchy resolves WILAYAH over BIDANG/DEFAULT and supports kantor.wilayah_id fallback', () => {
+  const db = getDb();
+  const today = getWibDateString();
+  const nowIso = `${today}T08:00:00+07:00`;
+
+  // Create a test region and regional policy (2 sessions), then clean up cleanly afterwards
+  const regInfo = db
+    .prepare(
+      `INSERT INTO wilayah_operasional (kode, nama, kota_kabupaten, provinsi, aktif, created_at, updated_at)
+       VALUES ('WLY-TEST', 'Wilayah Uji Kebijakan', 'Pontianak', 'Kalimantan Barat', 1, ?, ?)`
+    )
+    .run(nowIso, nowIso);
+  const wilayahId = Number(regInfo.lastInsertRowid);
+
+  const polInfo = db
+    .prepare(
+      `INSERT INTO kebijakan_absensi (
+         level, wilayah_id, bidang_id, karyawan_id, nama, jumlah_sesi, min_sesi_hadir,
+         toleransi_terlambat_menit, aturan_lokasi, wajib_foto_semua_sesi, wajib_aktivitas_sesi_lanjut,
+         libur_dihitung_masuk, off_pengganti_dihitung_masuk, izin_dihitung_masuk,
+         sakit_dihitung_masuk, cuti_dihitung_masuk, berlaku_mulai, aktif, created_at
+       ) VALUES ('WILAYAH', ?, NULL, NULL, 'Kebijakan Wilayah Pontianak (2 Sesi)', 2, 2, 15, 'SESI_PERTAMA_KANTOR', 1, 1, 1, 1, 0, 1, 1, ?, 1, ?)`
+    )
+    .run(wilayahId, today, nowIso);
+  const wilayahPolId = Number(polInfo.lastInsertRowid);
+
+  try {
+    // Andi (id 2) has BIDANG policy (3 sesi); with wilayah_penempatan_id assigned, WILAYAH overrides BIDANG
+    const andi = db.prepare('SELECT * FROM karyawan WHERE id = 2').get() as unknown as Karyawan;
+    const andiWithWilayah = { ...andi, wilayah_penempatan_id: wilayahId };
+    const resolvedByDirectPlacement = getEffectivePolicy(db, andiWithWilayah, today);
+    assert.ok(resolvedByDirectPlacement);
+    assert.equal(resolvedByDirectPlacement.level, 'WILAYAH');
+    assert.equal(resolvedByDirectPlacement.id, wilayahPolId);
+    assert.equal(resolvedByDirectPlacement.jumlah_sesi, 2);
+
+    // Dimas (id 4) has KARYAWAN policy (4 sesi); KARYAWAN still overrides WILAYAH
+    const dimas = db.prepare('SELECT * FROM karyawan WHERE id = 4').get() as unknown as Karyawan;
+    const dimasWithWilayah = { ...dimas, wilayah_penempatan_id: wilayahId };
+    const resolvedDimas = getEffectivePolicy(db, dimasWithWilayah, today);
+    assert.ok(resolvedDimas);
+    assert.equal(resolvedDimas.level, 'KARYAWAN');
+
+    // Fallback via kantor.wilayah_id when employee.wilayah_penempatan_id is null
+    const officeInfo = db
+      .prepare(
+        `INSERT INTO kantor (kode, nama, alamat, lat, lng, radius_meter, geofence_mode, zona_waktu, wilayah_id, aktif)
+         VALUES ('KTR-WLY', 'Kantor Wilayah Uji', 'Jl. Ahmad Yani', -0.02, 109.34, 250, 'TOLAK_LUAR_RADIUS', 'Asia/Jakarta', ?, 1)`
+      )
+      .run(wilayahId);
+    const officeId = Number(officeInfo.lastInsertRowid);
+    try {
+      const andiByOfficeRegion = { ...andi, wilayah_penempatan_id: null, kantor_id: officeId };
+      const resolvedByOffice = getEffectivePolicy(db, andiByOfficeRegion, today);
+      assert.ok(resolvedByOffice);
+      assert.equal(resolvedByOffice.level, 'WILAYAH');
+      assert.equal(resolvedByOffice.id, wilayahPolId);
+    } finally {
+      db.prepare('DELETE FROM kantor WHERE id = ?').run(officeId);
+    }
+  } finally {
+    db.prepare('DELETE FROM kebijakan_absensi WHERE id = ?').run(wilayahPolId);
+    db.prepare('DELETE FROM wilayah_operasional WHERE id = ?').run(wilayahId);
+  }
 });
 
 test('Kantor A Sunday is HARI_LIBUR (not TIDAK_HADIR), Kantor B Sunday is 2 sessions', () => {

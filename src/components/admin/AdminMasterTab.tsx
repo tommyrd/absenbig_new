@@ -1234,6 +1234,7 @@ export function AdminMasterTab({
                 const regionBlockers = [
                   reg.jumlah_kantor ? `${reg.jumlah_kantor} kantor` : null,
                   reg.jumlah_karyawan ? `${reg.jumlah_karyawan} karyawan` : null,
+                  reg.jumlah_kebijakan ? `${reg.jumlah_kebijakan} kebijakan sesi` : null,
                 ].filter(Boolean);
                 return (
                   <div

@@ -1,6 +1,6 @@
 export type Role = 'KARYAWAN' | 'ADMIN' | 'SUPERADMIN';
 
-export type PolicyLevel = 'DEFAULT' | 'BIDANG' | 'KARYAWAN';
+export type PolicyLevel = 'DEFAULT' | 'WILAYAH' | 'BIDANG' | 'KARYAWAN';
 export type AttendanceLocationRule = 'SESI_PERTAMA_KANTOR' | 'SEMUA_SESI_KANTOR' | 'BEBAS_LOKASI';
 
 export type DayStatusType = 'HARI_KERJA' | 'HARI_LIBUR' | 'KERJA_KHUSUS' | 'OFF_PENGGANTI';
@@ -60,6 +60,7 @@ export interface WilayahOperasional {
   status_konfigurasi?: 'LENGKAP' | 'POLYGON_BELUM_LENGKAP';
   jumlah_kantor?: number;
   jumlah_karyawan?: number;
+  jumlah_kebijakan?: number;
   can_delete?: boolean;
 }
 
@@ -276,6 +277,7 @@ export interface SesiConfig {
 export interface KebijakanAbsensi {
   id: number;
   level: PolicyLevel;
+  wilayah_id?: number | null;
   bidang_id: number | null;
   karyawan_id: number | null;
   nama: string;
@@ -293,6 +295,8 @@ export interface KebijakanAbsensi {
   berlaku_mulai: string;
   aktif: number;
   created_at: string;
+  wilayah_nama?: string | null;
+  wilayah_kota?: string | null;
   bidang_nama?: string;
   karyawan_nama?: string;
   sesi?: SesiConfig[];

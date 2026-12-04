@@ -108,7 +108,8 @@ export const SCHEMA_SQL = `
 
   CREATE TABLE IF NOT EXISTS kebijakan_absensi (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    level TEXT NOT NULL CHECK(level IN ('DEFAULT','BIDANG','KARYAWAN')),
+    level TEXT NOT NULL CHECK(level IN ('DEFAULT','WILAYAH','BIDANG','KARYAWAN')),
+    wilayah_id INTEGER REFERENCES wilayah_operasional(id),
     bidang_id INTEGER REFERENCES bidang_kerja(id),
     karyawan_id INTEGER REFERENCES karyawan(id),
     nama TEXT NOT NULL,
@@ -383,5 +384,6 @@ export const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp ON revoked_tokens(expires_at);
   CREATE INDEX IF NOT EXISTS idx_kantor_wilayah ON kantor(wilayah_id);
   CREATE INDEX IF NOT EXISTS idx_karyawan_wilayah ON karyawan(wilayah_penempatan_id);
+  CREATE INDEX IF NOT EXISTS idx_kebijakan_wilayah ON kebijakan_absensi(wilayah_id);
   CREATE INDEX IF NOT EXISTS idx_absensi_status_wilayah ON absensi_sesi(status_wilayah_absensi, tanggal);
 `;
