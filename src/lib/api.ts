@@ -110,6 +110,9 @@ export function setStoredToken(token: string | null) {
   } catch {
     // Fallback to in-memory token when storage is blocked in embedded contexts
   }
+  if (token && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('bignet-auth-token-updated'));
+  }
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {

@@ -250,20 +250,31 @@ export function SuperadminConsole({
       void refreshPendingRegs();
     }, 60000);
 
-    const token = getStoredToken();
-    const streamUrl = buildApiUrl(
-      token
-        ? `/api/v1/workforce/stream?token=${encodeURIComponent(token)}`
-        : '/api/v1/workforce/stream'
-    );
-    const es = new EventSource(streamUrl);
-    es.addEventListener('workforce', () => {
-      void refreshPendingRegs();
-    });
+    let es: EventSource | null = null;
+    const connectStream = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+      const token = getStoredToken();
+      const streamUrl = buildApiUrl(
+        token
+          ? `/api/v1/workforce/stream?token=${encodeURIComponent(token)}`
+          : '/api/v1/workforce/stream'
+      );
+      es = new EventSource(streamUrl);
+      es.addEventListener('workforce', () => {
+        void refreshPendingRegs();
+      });
+    };
+
+    connectStream();
+    window.addEventListener('bignet-auth-token-updated', connectStream);
 
     return () => {
       window.clearInterval(timer);
-      es.close();
+      window.removeEventListener('bignet-auth-token-updated', connectStream);
+      es?.close();
     };
   }, []);
 

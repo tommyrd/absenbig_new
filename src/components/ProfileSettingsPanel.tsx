@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Camera,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
   MapPin,
@@ -44,6 +46,7 @@ export function ProfileSettingsPanel({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [savingPass, setSavingPass] = useState(false);
   const [passMsg, setPassMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const isStandaloneSuperadmin = user.role === 'SUPERADMIN' && user.karyawan_id === null;
@@ -128,6 +131,10 @@ export function ProfileSettingsPanel({
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
     setPassMsg(null);
+    if (newPassword.length < 6) {
+      setPassMsg({ type: 'err', text: 'Kata sandi baru minimal 6 karakter.' });
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setPassMsg({ type: 'err', text: 'Konfirmasi kata sandi baru tidak cocok.' });
       return;
@@ -408,13 +415,24 @@ export function ProfileSettingsPanel({
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Kata Sandi Saat Ini
             </label>
-            <input
-              type="password"
-              required
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full h-11 sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
-            />
+            <div className="relative">
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full h-11 sm:h-10 pl-3 pr-10 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPasswords((v) => !v)}
+                aria-label={showPasswords ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -423,9 +441,10 @@ export function ProfileSettingsPanel({
                 Kata Sandi Baru
               </label>
               <input
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 required
                 minLength={6}
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Min. 6 karakter"
@@ -437,9 +456,10 @@ export function ProfileSettingsPanel({
                 Konfirmasi Sandi Baru
               </label>
               <input
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 required
                 minLength={6}
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 className="w-full h-11 sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg text-slate-900 dark:text-slate-100"

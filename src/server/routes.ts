@@ -6236,17 +6236,17 @@ export function registerApiRoutes(app: Express) {
         return;
       }
 
-      const { currentPassword, newPassword } = req.body as {
-        currentPassword?: string;
-        newPassword?: string;
+      const { currentPassword, newPassword } = (req.body || {}) as {
+        currentPassword?: unknown;
+        newPassword?: unknown;
       };
 
-      if (!currentPassword || !newPassword) {
+      if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
         res.status(400).json({ error: 'Kata sandi saat ini dan kata sandi baru wajib diisi.' });
         return;
       }
-      if (newPassword.length < 6) {
-        res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Kata sandi baru harus terdiri dari 6 hingga 128 karakter.' });
         return;
       }
 
@@ -6264,11 +6264,16 @@ export function registerApiRoutes(app: Express) {
         user.id
       );
 
+      const updatedVersionRow = db
+        .prepare(`SELECT COALESCE(token_version, 1) as tv FROM pengguna WHERE id = ?`)
+        .get(user.id) as { tv: number } | undefined;
+      const nextTv = updatedVersionRow?.tv ?? ((req.authTokenPayload?.tv ?? 1) + 1);
+
       // Re-issue a fresh token for the caller so their active session continues seamlessly while old tokens are invalidated
       const nextToken = signToken({
         userId: user.id,
         role: user.role,
-        tv: (req.authTokenPayload?.tv ?? 1) + 1,
+        tv: nextTv,
         exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
       });
       res.setHeader('Set-Cookie', buildAuthCookie(nextToken, req, 60 * 60 * 24 * 7));
@@ -7310,7 +7315,7 @@ export function registerApiRoutes(app: Express) {
         return;
       }
 
-      const body = req.body as {
+      const body = (req.body || {}) as {
         nama_lengkap?: string;
         username?: string;
         email?: string;
@@ -7327,7 +7332,18 @@ export function registerApiRoutes(app: Express) {
         alasan_keluar?: string;
         fotoBase64?: string | null;
         removePhoto?: boolean;
+        newPassword?: unknown;
       };
+
+      const hasPasswordUpdate = body.newPassword !== undefined && body.newPassword !== null && body.newPassword !== '';
+      let nextPasswordHash: string | null = null;
+      if (hasPasswordUpdate) {
+        if (typeof body.newPassword !== 'string' || body.newPassword.length < 6 || body.newPassword.length > 128) {
+          res.status(400).json({ error: 'Kata sandi baru harus terdiri dari 6 hingga 128 karakter.' });
+          return;
+        }
+        nextPasswordHash = hashPassword(body.newPassword);
+      }
 
       if (existing.karyawan_id === null) {
         if (existing.role !== 'SUPERADMIN') {
@@ -7384,10 +7400,12 @@ export function registerApiRoutes(app: Express) {
               return;
             }
           }
+          const shouldBumpVersion = nextAktif === 0 || Boolean(nextPasswordHash);
           db.prepare(
             `UPDATE pengguna
              SET username = ?, email = ?, nama_tampilan = ?, no_hp = ?, aktif = ?,
                  foto_profil_path = ?, foto_profil_updated_at = COALESCE(?, foto_profil_updated_at),
+                 password_hash = COALESCE(?, password_hash),
                  token_version = CASE WHEN ? = 1 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END
              WHERE id = ?`
           ).run(
@@ -7398,7 +7416,8 @@ export function registerApiRoutes(app: Express) {
             nextAktif,
             nextUserFoto,
             userFotoChanged ? nowIso : null,
-            nextAktif === 0 ? 1 : 0,
+            nextPasswordHash,
+            shouldBumpVersion ? 1 : 0,
             targetUserId
           );
 
@@ -7410,11 +7429,28 @@ export function registerApiRoutes(app: Express) {
             targetEntity: 'pengguna',
             targetId: targetUserId,
             before: { username: existing.username, email: existing.email, nama_tampilan: existing.nama_lengkap, aktif: existing.user_aktif, role: existing.role },
-            after: { username: cleanUser, email: cleanEmail, nama_tampilan: cleanName, aktif: nextAktif, role: 'SUPERADMIN' },
-            alasan: 'Pembaruan akun pemilik sistem oleh Superadmin',
+            after: { username: cleanUser, email: cleanEmail, nama_tampilan: cleanName, aktif: nextAktif, role: 'SUPERADMIN', passwordUpdated: Boolean(nextPasswordHash) },
+            alasan: nextPasswordHash
+              ? 'Pembaruan akun & kata sandi pemilik sistem oleh Superadmin (seluruh sesi lama direvoke)'
+              : 'Pembaruan akun pemilik sistem oleh Superadmin',
           });
           db.exec('COMMIT');
-          res.json({ ok: true });
+
+          let nextToken: string | undefined;
+          if (nextPasswordHash && targetUserId === req.authUser!.id) {
+            const updatedVersionRow = db
+              .prepare(`SELECT COALESCE(token_version, 1) as tv FROM pengguna WHERE id = ?`)
+              .get(targetUserId) as { tv: number } | undefined;
+            nextToken = signToken({
+              userId: targetUserId,
+              role: 'SUPERADMIN',
+              tv: updatedVersionRow?.tv ?? ((req.authTokenPayload?.tv ?? 1) + 1),
+              exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+            });
+            res.setHeader('Set-Cookie', buildAuthCookie(nextToken, req, 60 * 60 * 24 * 7));
+          }
+
+          res.json(nextToken ? { ok: true, token: nextToken } : { ok: true });
         } catch (err) {
           db.exec('ROLLBACK');
           res.status(400).json({
@@ -7540,13 +7576,14 @@ export function registerApiRoutes(app: Express) {
 
       db.exec('BEGIN IMMEDIATE');
       try {
-        const shouldBumpTokenVersion = nextRole !== existing.role || nextAktif === 0;
+        const shouldBumpTokenVersion = nextRole !== existing.role || nextAktif === 0 || Boolean(nextPasswordHash);
         db.prepare(
           `UPDATE pengguna
            SET username = ?, email = ?, nama_tampilan = ?, no_hp = ?, role = ?, aktif = ?,
+               password_hash = COALESCE(?, password_hash),
                token_version = CASE WHEN ? = 1 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END
            WHERE id = ?`
-        ).run(cleanUser, cleanEmail, cleanName, cleanHp, nextRole, nextAktif, shouldBumpTokenVersion ? 1 : 0, targetUserId);
+        ).run(cleanUser, cleanEmail, cleanName, cleanHp, nextRole, nextAktif, nextPasswordHash, shouldBumpTokenVersion ? 1 : 0, targetUserId);
 
         const today = getWibDateString();
         const nextTanggalKeluar =
@@ -7619,8 +7656,11 @@ export function registerApiRoutes(app: Express) {
             wilayah_penempatan_id: nextWilayahId,
             cakupan_lokasi_absensi: nextCakupan,
             kantor_izin_ids: nextAllowedIds,
+            passwordUpdated: Boolean(nextPasswordHash),
           },
-          alasan: 'Pembaruan data/peran/status akun oleh Superadmin',
+          alasan: nextPasswordHash
+            ? 'Pembaruan data/peran/status & kata sandi akun oleh Superadmin (seluruh sesi lama direvoke)'
+            : 'Pembaruan data/peran/status akun oleh Superadmin',
         });
 
         if (placementChanged) {
@@ -7661,16 +7701,31 @@ export function registerApiRoutes(app: Express) {
     '/api/v1/superadmin/accounts/:userId/reset-password',
     requireRole('SUPERADMIN'),
     (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const pwLimit = passwordLimiter.consume(`sa-reset:${actor.id}`);
+      if (!pwLimit.allowed) {
+        res.setHeader('Retry-After', String(pwLimit.retryAfterSec));
+        res.status(429).json({
+          error: `Terlalu banyak perubahan sandi. Coba lagi dalam ${pwLimit.retryAfterSec} detik.`,
+        });
+        return;
+      }
+
       const targetUserId = Number(req.params.userId);
-      const { newPassword } = req.body as { newPassword?: string };
-      if (!newPassword || newPassword.length < 6) {
-        res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+      if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+        res.status(400).json({ error: 'ID akun pengguna tidak valid.' });
+        return;
+      }
+
+      const { newPassword } = (req.body || {}) as { newPassword?: unknown };
+      if (typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Kata sandi baru harus terdiri dari 6 hingga 128 karakter.' });
         return;
       }
 
       const target = db
-        .prepare(`SELECT id, username, karyawan_id FROM pengguna WHERE id = ?`)
-        .get(targetUserId) as { id: number; username: string; karyawan_id: number | null } | undefined;
+        .prepare(`SELECT id, username, role, karyawan_id FROM pengguna WHERE id = ?`)
+        .get(targetUserId) as { id: number; username: string; role: Role; karyawan_id: number | null } | undefined;
       if (!target) {
         res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
         return;
@@ -7680,8 +7735,23 @@ export function registerApiRoutes(app: Express) {
         `UPDATE pengguna SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?`
       ).run(hashPassword(newPassword), targetUserId);
 
+      // If Superadmin resets their own password here, re-issue a fresh session token so they stay logged in seamlessly
+      let nextToken: string | undefined;
+      if (targetUserId === actor.id) {
+        const updatedVersionRow = db
+          .prepare(`SELECT COALESCE(token_version, 1) as tv FROM pengguna WHERE id = ?`)
+          .get(targetUserId) as { tv: number } | undefined;
+        nextToken = signToken({
+          userId: actor.id,
+          role: actor.role,
+          tv: updatedVersionRow?.tv ?? ((req.authTokenPayload?.tv ?? 1) + 1),
+          exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+        });
+        res.setHeader('Set-Cookie', buildAuthCookie(nextToken, req, 60 * 60 * 24 * 7));
+      }
+
       writeAuditLog(db, {
-        actor: req.authUser!,
+        actor,
         req,
         modul: 'MANAJEMEN_AKUN',
         aksi: 'RESET_PASSWORD',
@@ -7691,7 +7761,7 @@ export function registerApiRoutes(app: Express) {
         alasan: `Reset kata sandi akun @${target.username} oleh Superadmin (seluruh sesi lama direvoke)`,
       });
 
-      res.json({ ok: true });
+      res.json(nextToken ? { ok: true, token: nextToken } : { ok: true });
     }
   );
 

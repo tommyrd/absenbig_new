@@ -4,6 +4,8 @@ import {
   Camera,
   CheckCircle2,
   Edit3,
+  Eye,
+  EyeOff,
   Globe,
   Image as ImageIcon,
   KeyRound,
@@ -22,6 +24,7 @@ import {
 import {
   apiFetch,
   getAuthorizedRegistrationAvatarUrl,
+  setStoredToken,
 } from '../../lib/api';
 import {
   exportEmployeeDirectoryPng,
@@ -162,6 +165,9 @@ export function SuperadminAccountsTab({
   // Reset password modal state
   const [resetTarget, setResetTarget] = useState<ManagedAccount | null>(null);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmResetPassword, setConfirmResetPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showAccountPassword, setShowAccountPassword] = useState(false);
 
   // Offboarding (Tandai Keluar / Nonaktif) modal state
   const [resignTarget, setResignTarget] = useState<ManagedAccount | null>(null);
@@ -486,6 +492,7 @@ export function SuperadminAccountsTab({
       kantor_izin_ids: [],
     });
     setModalErr(null);
+    setShowAccountPassword(false);
     setAccountModal(true);
   };
 
@@ -509,7 +516,16 @@ export function SuperadminAccountsTab({
       kantor_izin_ids: Array.isArray(acc.kantor_izin_ids) ? acc.kantor_izin_ids : [],
     });
     setModalErr(null);
+    setShowAccountPassword(false);
     setAccountModal(true);
+  };
+
+  const openResetPasswordModal = (acc: ManagedAccount) => {
+    setResetTarget(acc);
+    setNewPassword('');
+    setConfirmResetPassword('');
+    setShowResetPassword(false);
+    setModalErr(null);
   };
 
   const handleAccountPhotoFile = async (file: File | undefined) => {
@@ -567,28 +583,42 @@ export function SuperadminAccountsTab({
           };
     try {
       if (editingAccount) {
-        await apiFetch(`/api/v1/superadmin/accounts/${editingAccount.user_id}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            nama_lengkap: accountForm.nama_lengkap,
-            username: accountForm.username,
-            email: accountForm.email,
-            no_hp: accountForm.no_hp,
-            role: accountForm.role,
-            kantor_id: accountForm.role === 'KARYAWAN' ? accountForm.kantor_id : undefined,
-            bidang_id: accountForm.role === 'KARYAWAN' ? accountForm.bidang_id : undefined,
-            aktif: accountForm.aktif,
-            fotoBase64: accountForm.fotoBase64,
-            removePhoto: accountForm.removePhoto,
-            ...placementPayload,
-          }),
-        });
+        if (accountForm.password && accountForm.password.length < 6) {
+          setModalErr('Kata sandi baru minimal 6 karakter (atau kosongkan jika tidak ingin mengganti).');
+          setSaving(false);
+          return;
+        }
+        const res = await apiFetch<{ ok: boolean; token?: string }>(
+          `/api/v1/superadmin/accounts/${editingAccount.user_id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              nama_lengkap: accountForm.nama_lengkap,
+              username: accountForm.username,
+              email: accountForm.email,
+              no_hp: accountForm.no_hp,
+              role: accountForm.role,
+              kantor_id: accountForm.role === 'KARYAWAN' ? accountForm.kantor_id : undefined,
+              bidang_id: accountForm.role === 'KARYAWAN' ? accountForm.bidang_id : undefined,
+              aktif: accountForm.aktif,
+              fotoBase64: accountForm.fotoBase64,
+              removePhoto: accountForm.removePhoto,
+              ...(accountForm.password ? { newPassword: accountForm.password } : {}),
+              ...placementPayload,
+            }),
+          }
+        );
+        if (res.token) {
+          setStoredToken(res.token);
+        }
         if (editingAccount.user_id === currentUser.id) {
           const me = await apiFetch<{ user: AuthUser }>('/api/v1/auth/me');
           onCurrentUserUpdated(me.user);
         }
         setBannerMsg(
-          `Data akun @${accountForm.username} (${getRoleDisplayLabel(accountForm.role)}) berhasil diperbarui.`
+          accountForm.password
+            ? `Data & kata sandi akun @${accountForm.username} (${getRoleDisplayLabel(accountForm.role)}) berhasil diperbarui.`
+            : `Data akun @${accountForm.username} (${getRoleDisplayLabel(accountForm.role)}) berhasil diperbarui.`
         );
       } else {
         const res = await apiFetch<{ nik?: string }>('/api/v1/superadmin/accounts', {
@@ -618,16 +648,35 @@ export function SuperadminAccountsTab({
   const submitResetPassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
+    if (newPassword.length < 6) {
+      setModalErr('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (newPassword !== confirmResetPassword) {
+      setModalErr('Konfirmasi kata sandi baru tidak cocok.');
+      return;
+    }
     setSaving(true);
     setModalErr(null);
     try {
-      await apiFetch(`/api/v1/superadmin/accounts/${resetTarget.user_id}/reset-password`, {
-        method: 'PUT',
-        body: JSON.stringify({ newPassword }),
-      });
-      setBannerMsg(`Kata sandi akun @${resetTarget.username} berhasil direset.`);
+      const res = await apiFetch<{ ok: boolean; token?: string }>(
+        `/api/v1/superadmin/accounts/${resetTarget.user_id}/reset-password`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ newPassword }),
+        }
+      );
+      if (res.token) {
+        setStoredToken(res.token);
+      }
+      setBannerMsg(
+        resetTarget.user_id === currentUser.id
+          ? `Kata sandi akun Anda (@${resetTarget.username}) berhasil diperbarui. Sesi tetap aktif.`
+          : `Kata sandi akun @${resetTarget.username} berhasil direset.`
+      );
       setResetTarget(null);
       setNewPassword('');
+      setConfirmResetPassword('');
     } catch (err) {
       setModalErr(err instanceof Error ? err.message : 'Gagal mereset kata sandi.');
     } finally {
@@ -994,11 +1043,7 @@ export function SuperadminAccountsTab({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setResetTarget(r);
-                setNewPassword('');
-                setModalErr(null);
-              }}
+              onClick={() => openResetPasswordModal(r)}
               className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-amber-800 dark:text-amber-300"
             >
               <KeyRound className="w-3.5 h-3.5" />
@@ -1192,6 +1237,15 @@ export function SuperadminAccountsTab({
             >
               <Edit3 className="w-3.5 h-3.5" />
               Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => openResetPasswordModal(r)}
+              title="Ganti atau reset kata sandi akun karyawan ini"
+              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-amber-800 dark:text-amber-300"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Sandi
             </button>
             {active ? (
               <button
@@ -2147,27 +2201,63 @@ export function SuperadminAccountsTab({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Kata Sandi Awal (Min. 6 karakter)
                   </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={accountForm.password}
-                    onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
-                    className="w-full h-11 sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showAccountPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={accountForm.password}
+                      onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+                      className="w-full h-11 sm:h-10 pl-3 pr-10 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAccountPassword((v) => !v)}
+                      aria-label={showAccountPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      {showAccountPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 pt-1 min-h-[32px]">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(accountForm.aktif)}
-                    onChange={(e) =>
-                      setAccountForm({ ...accountForm, aktif: e.target.checked ? 1 : 0 })
-                    }
-                    className="w-4 h-4 accent-navy-900 dark:accent-brand-500"
-                  />
-                  Status Akun Aktif (dapat login & beroperasional)
-                </label>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Ganti Kata Sandi Baru (Opsional)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAccountPassword ? 'text' : 'password'}
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={accountForm.password}
+                        onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+                        placeholder="Kosongkan jika tidak mengubah sandi (min. 6 karakter)"
+                        className="w-full h-11 sm:h-10 pl-3 pr-10 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAccountPassword((v) => !v)}
+                        aria-label={showAccountPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      >
+                        {showAccountPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 pt-1 min-h-[32px]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(accountForm.aktif)}
+                      onChange={(e) =>
+                        setAccountForm({ ...accountForm, aktif: e.target.checked ? 1 : 0 })
+                      }
+                      className="w-4 h-4 accent-navy-900 dark:accent-brand-500"
+                    />
+                    Status Akun Aktif (dapat login & beroperasional)
+                  </label>
+                </div>
               )}
 
               <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
@@ -2356,7 +2446,7 @@ export function SuperadminAccountsTab({
           <div className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-sm w-full border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                Reset Kata Sandi @{resetTarget.username}
+                Ganti Kata Sandi @{resetTarget.username}
               </h2>
               <button
                 type="button"
@@ -2376,12 +2466,39 @@ export function SuperadminAccountsTab({
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Kata Sandi Baru (Min. 6 karakter)
                 </label>
+                <div className="relative">
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Masukkan kata sandi baru"
+                    className="w-full h-11 sm:h-10 pl-3 pr-10 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPassword((v) => !v)}
+                    aria-label={showResetPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Konfirmasi Kata Sandi Baru
+                </label>
                 <input
-                  type="password"
+                  type={showResetPassword ? 'text' : 'password'}
                   required
                   minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  value={confirmResetPassword}
+                  onChange={(e) => setConfirmResetPassword(e.target.value)}
+                  placeholder="Ulangi kata sandi baru"
                   className="w-full h-11 sm:h-10 px-3 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg"
                 />
               </div>
