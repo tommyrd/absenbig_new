@@ -1612,13 +1612,16 @@ export function registerApiRoutes(app: Express) {
     const jarakMeter = locationEval.jarakKantorMeter;
     const dalamGeofence = locationEval.dalamGeofence ? 1 : 0;
 
-    // Any check-in within the configured session window (jam_mulai..jam_selesai) is ALWAYS TEPAT_WAKTU.
-    // A session is only marked TERLAMBAT if submitted past jam_selesai (via Admin late check-in override).
+    const startMin = parseHmToMinutes(targetSesiConfig.jam_mulai);
+    const toleransiMenit = day.policySnapshot.toleransiTerlambatMenit ?? 15;
+    const batasTepatWaktuMin = startMin + toleransiMenit;
+
     const isHolidayEmergencySession =
       day.holidayEmergencyRequest?.status === 'PENDING' ||
       Boolean(day.kerjaKhususInfo && day.holidayEmergencyRequest?.status === 'APPROVED');
-    const isLate = !isHolidayEmergencySession && sessionWindow === 'EXPIRED' && nowMin > endMin;
-    const keterlambatanMenit = isLate ? Math.max(1, nowMin - endMin) : 0;
+
+    const isLate = !isHolidayEmergencySession && nowMin > batasTepatWaktuMin;
+    const keterlambatanMenit = isLate ? Math.max(1, nowMin - batasTepatWaktuMin) : 0;
 
     // Store a display-only address snapshot resolved by the server from the
     // submitted GPS coordinates. Geocoding failures never block attendance.
