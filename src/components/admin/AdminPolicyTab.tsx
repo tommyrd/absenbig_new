@@ -700,9 +700,21 @@ export function AdminPolicyTab() {
                     min={0}
                     max={180}
                     value={form.toleransi_terlambat_menit}
-                    onChange={(e) =>
-                      setForm({ ...form, toleransi_terlambat_menit: Number(e.target.value) })
-                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setForm({
+                        ...form,
+                        toleransi_terlambat_menit: val === '' ? ('0' as unknown as number) : Number(val),
+                      });
+                    }}
+                    onBlur={() => {
+                      if (
+                        form.toleransi_terlambat_menit === null ||
+                        isNaN(Number(form.toleransi_terlambat_menit))
+                      ) {
+                        setForm({ ...form, toleransi_terlambat_menit: 0 });
+                      }
+                    }}
                     className="w-full min-h-[44px] sm:h-10 px-3 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
                 </div>
