@@ -39,6 +39,7 @@ import type {
   PeriodePayroll,
   ResolvedDay,
   SystemSettings,
+  WilayahOperasional,
 } from '../../shared/types';
 import { DataTable, type ColumnDef } from '../DataTable';
 import { StatusBadge } from '../StatusBadge';
@@ -218,8 +219,10 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
 
   const [summaries, setSummaries] = useState<MonthlySummary[]>([]);
   const [period, setPeriod] = useState<PeriodePayroll | null>(null);
+  const [regions, setRegions] = useState<WilayahOperasional[]>([]);
   const [offices, setOffices] = useState<Kantor[]>([]);
   const [bidangList, setBidangList] = useState<BidangKerja[]>([]);
+  const [wilayahId, setWilayahId] = useState('');
   const [kantorId, setKantorId] = useState('');
   const [bidangId, setBidangId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -233,6 +236,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [calendarSearch, setCalendarSearch] = useState('');
   const [calendarStatusFilter, setCalendarStatusFilter] = useState<CalendarDayFilter>('ALL');
+  const [expandedEmployees, setExpandedEmployees] = useState<Record<number, boolean>>({});
 
   // Employee Detail & Override Drawer
   const [inspectSummary, setInspectSummary] = useState<MonthlySummary | null>(null);
@@ -308,23 +312,33 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [photoPreview, overrideTarget, closeModal, inspectSummary]);
 
+  // Collapse expanded daily rows when date, month, or region changes so list stays tidy
+  useEffect(() => {
+    setExpandedEmployees({});
+  }, [selectedDate, bulan, wilayahId]);
+
   const loadSummary = useCallback(async () => {
     if (!bulan) return;
     setLoading(true);
     setError(null);
     try {
       const qs = new URLSearchParams({ bulan });
+      if (wilayahId) qs.set('wilayahId', wilayahId);
       if (kantorId) qs.set('kantorId', kantorId);
       if (bidangId) qs.set('bidangId', bidangId);
-      const [res, off, bid] = await Promise.all([
+      const [res, reg, off, bid] = await Promise.all([
         apiFetch<{ bulan: string; period: PeriodePayroll | null; items: MonthlySummary[] }>(
           `/api/v1/payroll/summary?${qs.toString()}`
         ),
+        apiFetch<{ items: WilayahOperasional[] }>('/api/v1/master/regions').catch(() => ({
+          items: [] as WilayahOperasional[],
+        })),
         apiFetch<{ items: Kantor[] }>('/api/v1/master/offices'),
         apiFetch<{ items: BidangKerja[] }>('/api/v1/master/bidang'),
       ]);
       setSummaries(res.items);
       setPeriod(res.period);
+      setRegions(reg.items);
       setOffices(off.items);
       setBidangList(bid.items);
 
@@ -336,11 +350,39 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
     } finally {
       setLoading(false);
     }
-  }, [bulan, kantorId, bidangId]);
+  }, [bulan, wilayahId, kantorId, bidangId]);
 
   useEffect(() => {
     void loadSummary();
   }, [loadSummary]);
+
+  const visibleOffices = useMemo(() => {
+    if (!wilayahId) return offices;
+    if (wilayahId === 'UNASSIGNED') return offices.filter((o) => !o.wilayah_id);
+    return offices.filter((o) => String(o.wilayah_id ?? '') === wilayahId);
+  }, [offices, wilayahId]);
+
+  const handleWilayahChange = useCallback(
+    (nextWilayahId: string) => {
+      setWilayahId(nextWilayahId);
+      if (!nextWilayahId || !kantorId) return;
+      const office = offices.find((o) => String(o.id) === kantorId);
+      if (!office) return;
+      const matches =
+        nextWilayahId === 'UNASSIGNED'
+          ? !office.wilayah_id
+          : String(office.wilayah_id ?? '') === nextWilayahId;
+      if (!matches) setKantorId('');
+    },
+    [kantorId, offices]
+  );
+
+  const toggleEmployeeExpanded = useCallback((karyawanId: number) => {
+    setExpandedEmployees((prev) => ({
+      ...prev,
+      [karyawanId]: !prev[karyawanId],
+    }));
+  }, []);
 
   const openOverrideModal = useCallback(
     (target: { karyawanId: number; karyawanNama: string; nik?: string; day: ResolvedDay }) => {
@@ -379,9 +421,16 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
 
   const handlePrintPdf = () => {
     if (loading || summaries.length === 0) return;
-    const officeLabel = kantorId
+    const regionLabel =
+      wilayahId === 'UNASSIGNED'
+        ? 'Belum Diatur Wilayah'
+        : wilayahId
+          ? regions.find((r) => String(r.id) === wilayahId)?.nama || 'Wilayah Terpilih'
+          : '';
+    const officeName = kantorId
       ? offices.find((o) => String(o.id) === kantorId)?.nama.split('(')[0].trim() || 'Kantor Terpilih'
-      : 'Semua Kantor';
+      : '';
+    const officeLabel = [regionLabel, officeName].filter(Boolean).join(' · ') || 'Semua Wilayah & Kantor';
     const bidangLabel = bidangId
       ? bidangList.find((b) => String(b.id) === bidangId)?.nama || 'Bidang Terpilih'
       : 'Semua Bidang';
@@ -540,7 +589,8 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
           summary.karyawanNama.toLowerCase().includes(q) ||
           summary.nik.toLowerCase().includes(q) ||
           summary.kantorNama.toLowerCase().includes(q) ||
-          summary.bidangNama.toLowerCase().includes(q);
+          summary.bidangNama.toLowerCase().includes(q) ||
+          (summary.wilayahNama || '').toLowerCase().includes(q);
         if (!hit) return false;
       }
       if (calendarStatusFilter === 'MASUK') return day.payrollStatus === 'DIHITUNG_MASUK';
@@ -550,6 +600,23 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
       return true;
     });
   }, [selectedDateBucket, calendarSearch, calendarStatusFilter]);
+
+  const areAllVisibleExpanded = useMemo(() => {
+    if (filteredSelectedDateEntries.length === 0) return false;
+    return filteredSelectedDateEntries.every(({ summary }) => Boolean(expandedEmployees[summary.karyawanId]));
+  }, [filteredSelectedDateEntries, expandedEmployees]);
+
+  const toggleExpandAllVisible = useCallback(() => {
+    if (areAllVisibleExpanded) {
+      setExpandedEmployees({});
+      return;
+    }
+    const next: Record<number, boolean> = {};
+    for (const { summary } of filteredSelectedDateEntries) {
+      next[summary.karyawanId] = true;
+    }
+    setExpandedEmployees(next);
+  }, [areAllVisibleExpanded, filteredSelectedDateEntries]);
 
   // Drawer per-employee day map & filtered day list
   const drawerDayMap = useMemo(() => {
@@ -570,6 +637,12 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
 
   const activeScopeLabel = useMemo(() => {
     const parts: string[] = [];
+    if (wilayahId === 'UNASSIGNED') {
+      parts.push('Belum Diatur Wilayah');
+    } else if (wilayahId) {
+      const region = regions.find((r) => String(r.id) === wilayahId);
+      if (region) parts.push(region.nama);
+    }
     if (kantorId) {
       const office = offices.find((o) => String(o.id) === kantorId);
       if (office) parts.push(office.nama.split('(')[0].trim());
@@ -578,8 +651,8 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
       const bidang = bidangList.find((b) => String(b.id) === bidangId);
       if (bidang) parts.push(bidang.nama);
     }
-    return parts.length > 0 ? parts.join(' · ') : 'Semua Kantor & Bidang';
-  }, [kantorId, bidangId, offices, bidangList]);
+    return parts.length > 0 ? parts.join(' · ') : 'Semua Wilayah, Kantor & Bidang';
+  }, [wilayahId, kantorId, bidangId, regions, offices, bidangList]);
 
   const columns: ColumnDef<MonthlySummary>[] = [
     {
@@ -603,6 +676,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
               <span className="font-mono">{r.nik}</span> · {r.bidangNama} ·{' '}
               {r.kantorNama.split('(')[0].trim()}
+              {r.wilayahNama ? ` · ${r.wilayahNama}` : ''}
             </p>
           </div>
         </div>
@@ -708,7 +782,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
     return (
       <div
         key={s.id}
-        className="flex items-start gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 text-xs min-w-0"
+        className="flex items-start gap-3 py-2.5 first:pt-1 last:pb-1 text-xs min-w-0"
       >
         {s.has_foto ? (
           <button
@@ -727,13 +801,14 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                 alamat: s.alasan_pengecualian_geofence || s.lokasi_alamat || null,
               })
             }
-            className="group relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-500"
+            className="group relative w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
             title="Klik untuk perbesar foto absensi"
           >
             <img
               src={getAuthorizedPhotoUrl(s.id)}
               alt={s.nama_sesi}
               loading="lazy"
+              referrerPolicy="no-referrer"
               className="w-full h-full object-cover group-hover:scale-105 transition-transform"
             />
             <span className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
@@ -741,44 +816,58 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
             </span>
           </button>
         ) : (
-          <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
+          <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-400">
             <Clock className="w-4 h-4" />
           </div>
         )}
 
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              Sesi {s.urutan_sesi} ({s.nama_sesi})
-            </span>
-            <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-              {waktuWib}
-            </span>
-            {s.status_ketepatan === 'TERLAMBAT' ? (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300">
-                Terlambat {s.keterlambatan_menit > 0 ? `+${s.keterlambatan_menit}m` : ''}
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Sesi {s.urutan_sesi} · {s.nama_sesi}
               </span>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                Tepat Waktu
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                /
               </span>
-            )}
-          </div>
+              <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                {waktuWib}
+              </span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {s.status_wilayah_absensi === 'DI_LUAR_WILAYAH' ? (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-300">
-                Luar Wilayah · Bebas Geofence
-              </span>
-            ) : s.status_wilayah_absensi === 'DI_DALAM_WILAYAH' ? (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                Dalam Wilayah{s.kantor_validasi_nama ? ` · ${s.kantor_validasi_nama}` : ''}
-              </span>
-            ) : s.jarak_kantor_meter !== null ? (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                Jarak {Math.round(s.jarak_kantor_meter)} m ({s.dalam_geofence ? 'Dalam Radius' : 'Luar Radius'})
-              </span>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+              {s.status_ketepatan === 'TERLAMBAT' ? (
+                <span className="font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                  Terlambat {s.keterlambatan_menit > 0 ? `+${s.keterlambatan_menit}m` : ''}
+                </span>
+              ) : (
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Tepat Waktu
+                </span>
+              )}
+              {(s.status_wilayah_absensi === 'DI_LUAR_WILAYAH' ||
+                s.status_wilayah_absensi === 'DI_DALAM_WILAYAH' ||
+                s.jarak_kantor_meter !== null) && (
+                <>
+                  <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  {s.status_wilayah_absensi === 'DI_LUAR_WILAYAH' ? (
+                    <span className="font-medium text-sky-700 dark:text-sky-400">
+                      Luar Wilayah (Bebas Geofence)
+                    </span>
+                  ) : s.status_wilayah_absensi === 'DI_DALAM_WILAYAH' ? (
+                    <span className="font-medium text-slate-600 dark:text-slate-300">
+                      Dalam Wilayah{s.kantor_validasi_nama ? ` · ${s.kantor_validasi_nama}` : ''}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {Math.round(s.jarak_kantor_meter ?? 0)} m ({s.dalam_geofence ? 'Dalam Radius' : 'Luar Radius'})
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
           </div>
 
           {s.deskripsi_aktivitas && (
@@ -788,7 +877,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
           )}
 
           {(s.alasan_pengecualian_geofence || s.lokasi_alamat || mapsUrl) && (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
               {(s.alasan_pengecualian_geofence || s.lokasi_alamat) && (
                 <span className="inline-flex items-start gap-1 min-w-0 break-words">
                   <MapPin className="w-3 h-3 mt-0.5 shrink-0 text-slate-400" />
@@ -800,7 +889,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                   href={mapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-0.5 font-semibold text-brand-600 dark:text-brand-400 hover:underline shrink-0"
+                  className="inline-flex items-center gap-0.5 font-semibold text-brand-600 dark:text-brand-400 hover:underline shrink-0 whitespace-nowrap"
                 >
                   Peta
                   <ExternalLink className="w-3 h-3" />
@@ -944,13 +1033,28 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
             <select
+              value={wilayahId}
+              onChange={(e) => handleWilayahChange(e.target.value)}
+              aria-label="Filter wilayah operasional"
+              className="h-9 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 w-full sm:w-auto"
+            >
+              <option value="">Semua Wilayah Operasional</option>
+              {regions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.nama}
+                  {r.aktif === 0 ? ' (Nonaktif)' : ''}
+                </option>
+              ))}
+              <option value="UNASSIGNED">Belum Diatur Wilayah</option>
+            </select>
+            <select
               value={kantorId}
               onChange={(e) => setKantorId(e.target.value)}
               aria-label="Filter kantor"
               className="h-9 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 w-full sm:w-auto"
             >
-              <option value="">Semua Kantor</option>
-              {offices.map((o) => (
+              <option value="">{wilayahId ? 'Semua Kantor di Wilayah Ini' : 'Semua Kantor'}</option>
+              {visibleOffices.map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.nama}
                 </option>
@@ -969,14 +1073,15 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                 </option>
               ))}
             </select>
-            {(kantorId || bidangId) && (
+            {(wilayahId || kantorId || bidangId) && (
               <button
                 type="button"
                 onClick={() => {
+                  setWilayahId('');
                   setKantorId('');
                   setBidangId('');
                 }}
-                className="h-9 px-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+                className="h-9 px-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
               >
                 Reset Filter
               </button>
@@ -1234,12 +1339,13 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
           loading={loading}
           error={error}
           onRetry={loadSummary}
-          searchPlaceholder="Cari nama karyawan, NIK, kantor, atau bidang..."
+          searchPlaceholder="Cari nama karyawan, NIK, wilayah, kantor, atau bidang..."
           searchFilter={(r, q) =>
             r.karyawanNama.toLowerCase().includes(q) ||
             r.nik.toLowerCase().includes(q) ||
             r.kantorNama.toLowerCase().includes(q) ||
-            r.bidangNama.toLowerCase().includes(q)
+            r.bidangNama.toLowerCase().includes(q) ||
+            (r.wilayahNama || '').toLowerCase().includes(q)
           }
         />
       )}
@@ -1477,160 +1583,256 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                   </div>
                 )}
 
-                {/* Search + Status Filter for Selected Date */}
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={calendarSearch}
-                      onChange={(e) => setCalendarSearch(e.target.value)}
-                      placeholder="Cari karyawan pada tanggal ini..."
-                      className="w-full h-9 pl-9 pr-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        { id: 'ALL', label: 'Semua' },
-                        { id: 'MASUK', label: 'Masuk' },
-                        { id: 'TIDAK_HADIR', label: 'Tidak Hadir' },
-                        { id: 'IZIN_LIBUR', label: 'Izin/Libur' },
-                        { id: 'OVERRIDE', label: 'Override' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setCalendarStatusFilter(f.id)}
-                        className={`h-9 px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
-                          calendarStatusFilter === f.id
-                            ? 'bg-navy-900 dark:bg-brand-600 text-white border-navy-900 dark:border-brand-600'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
+                {/* Search + Operational Region + Status Filter for Selected Date */}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="relative sm:col-span-7">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={calendarSearch}
+                        onChange={(e) => setCalendarSearch(e.target.value)}
+                        placeholder="Cari nama, NIK, kantor, atau wilayah..."
+                        className="w-full h-9 pl-9 pr-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <select
+                        value={wilayahId}
+                        onChange={(e) => handleWilayahChange(e.target.value)}
+                        aria-label="Pilih operasional wilayah"
+                        className="w-full h-9 px-3 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500"
                       >
-                        {f.label}
-                      </button>
-                    ))}
+                        <option value="">Semua Wilayah Operasional</option>
+                        {regions.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.nama}
+                            {r.aktif === 0 ? ' (Nonaktif)' : ''}
+                          </option>
+                        ))}
+                        <option value="UNASSIGNED">Belum Diatur Wilayah</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100/90 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/70">
+                      {(
+                        [
+                          { id: 'ALL', label: 'Semua' },
+                          { id: 'MASUK', label: 'Masuk' },
+                          { id: 'TIDAK_HADIR', label: 'Tidak Hadir' },
+                          { id: 'IZIN_LIBUR', label: 'Izin/Libur' },
+                          { id: 'OVERRIDE', label: 'Override' },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setCalendarStatusFilter(f.id)}
+                          className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            calendarStatusFilter === f.id
+                              ? 'bg-white dark:bg-slate-800 text-navy-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredSelectedDateEntries.length > 0 && (
+                      <div className="flex items-center gap-2.5 text-xs">
+                        <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                          <strong className="font-mono text-slate-800 dark:text-slate-200">
+                            {filteredSelectedDateEntries.length}
+                          </strong>{' '}
+                          karyawan
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          onClick={toggleExpandAllVisible}
+                          className="font-semibold text-brand-600 dark:text-brand-400 hover:underline whitespace-nowrap shrink-0"
+                        >
+                          {areAllVisibleExpanded ? 'Tutup Semua' : 'Buka Semua'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
 
-              {/* Employee Attendance Cards for Selected Date */}
-              <div className="p-4 sm:p-5 space-y-3 max-h-[680px] overflow-y-auto overscroll-contain">
+              {/* Collapsible Employee Attendance Accordion List (Hidden by Default) */}
+              <div className="max-h-[680px] overflow-y-auto overscroll-contain">
                 {loading ? (
-                  <div className="space-y-3">
-                    {Array.from({ length: 4 }).map((_, i) => (
+                  <div className="p-4 sm:p-5 space-y-2.5">
+                    {Array.from({ length: 6 }).map((_, i) => (
                       <div
                         key={i}
-                        className="h-24 rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse"
+                        className="h-14 rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse"
                       />
                     ))}
                   </div>
                 ) : filteredSelectedDateEntries.length === 0 ? (
-                  <div className="py-10 text-center space-y-1.5">
+                  <div className="py-12 px-5 text-center space-y-1.5">
                     <Info className="w-6 h-6 text-slate-400 mx-auto" />
                     <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
                       Tidak ada data absensi untuk filter ini
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Coba ubah filter status atau pilih tanggal lain pada kalender.
+                      Coba ubah wilayah operasional, filter status, atau pilih tanggal lain pada kalender.
                     </p>
                   </div>
                 ) : (
-                  filteredSelectedDateEntries.map(({ summary, day }) => (
-                    <div
-                      key={`${summary.karyawanId}-${day.tanggal}`}
-                      className="p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/35 space-y-3"
-                    >
-                      {/* Employee Info + Status Badges */}
-                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <UserAvatar
-                            karyawanId={summary.karyawanId}
-                            name={summary.karyawanNama}
-                            role="KARYAWAN"
-                            subtitle={`${summary.bidangNama} · ${summary.kantorNama.split('(')[0].trim()}`}
-                            size="sm"
-                            className="!rounded-full shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {summary.karyawanNama}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              <span className="font-mono">{summary.nik}</span> · {summary.bidangNama}{' '}
-                              · {summary.kantorNama.split('(')[0].trim()}
-                            </p>
-                          </div>
-                        </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {filteredSelectedDateEntries.map(({ summary, day }) => {
+                      const isExpanded = Boolean(expandedEmployees[summary.karyawanId]);
+                      const officeShort = summary.kantorNama.split('(')[0].trim();
 
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <StatusBadge status={day.operationalStatus} />
-                          <StatusBadge status={day.payrollStatus} />
-                        </div>
-                      </div>
-
-                      {/* Metadata Row + Quick Actions */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/70 rounded-lg px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span>
-                            Sesi:{' '}
-                            <strong className="font-mono text-slate-900 dark:text-slate-100">
-                              {day.sessionsCompleted}/{day.policySnapshot.jumlahSesi}
-                            </strong>
-                          </span>
-                          <span>
-                            Sumber Hitungan:{' '}
-                            <strong className="text-slate-900 dark:text-slate-100">
-                              {getPayrollSourceLabel(day.payrollSource)}
-                            </strong>
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2">
+                      return (
+                        <div key={`${summary.karyawanId}-${day.tanggal}`} className="bg-white dark:bg-slate-900">
+                          {/* Clickable Summary Row — Click to Reveal/Hide Details */}
                           <button
                             type="button"
-                            onClick={() => openEmployeeDrawer(summary, day.tanggal)}
-                            className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-navy-900 dark:hover:text-white underline-offset-2 hover:underline"
+                            onClick={() => toggleEmployeeExpanded(summary.karyawanId)}
+                            aria-expanded={isExpanded}
+                            className={`w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 ${
+                              isExpanded
+                                ? 'bg-slate-50/90 dark:bg-slate-800/55'
+                                : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/35'
+                            }`}
                           >
-                            Lihat 1 Bulan
-                          </button>
-                          <span className="text-slate-300 dark:text-slate-700">|</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openOverrideModal({
-                                karyawanId: summary.karyawanId,
-                                karyawanNama: summary.karyawanNama,
-                                nik: summary.nik,
-                                day,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
-                          >
-                            <SlidersHorizontal className="w-3 h-3" />
-                            Koreksi Override
-                          </button>
-                        </div>
-                      </div>
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <UserAvatar
+                                karyawanId={summary.karyawanId}
+                                name={summary.karyawanNama}
+                                role="KARYAWAN"
+                                subtitle={`${summary.bidangNama} · ${officeShort}`}
+                                size="sm"
+                                previewable={false}
+                                className="!rounded-full shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {summary.karyawanNama}
+                                  </p>
+                                </div>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                  <span className="font-mono">{summary.nik}</span>
+                                  <span aria-hidden="true"> · </span>
+                                  <span>{summary.bidangNama}</span>
+                                  <span aria-hidden="true"> · </span>
+                                  <span>{officeShort}</span>
+                                  {summary.wilayahNama && (
+                                    <>
+                                      <span aria-hidden="true"> · </span>
+                                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                                        {summary.wilayahNama}
+                                      </span>
+                                    </>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
 
-                      {renderDayContextBanners(day)}
+                            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+                              <span className="hidden sm:inline-block font-mono text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                                {day.sessionsCompleted}/{day.policySnapshot.jumlahSesi} sesi
+                              </span>
+                              <div className="hidden md:flex items-center gap-1.5">
+                                <StatusBadge status={day.operationalStatus} />
+                                <StatusBadge status={day.payrollStatus} />
+                              </div>
+                              <div className="flex md:hidden items-center">
+                                <StatusBadge status={day.operationalStatus} />
+                              </div>
+                              <ChevronDown
+                                className={`w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0 transition-transform duration-150 ${
+                                  isExpanded ? 'rotate-180 text-slate-700 dark:text-slate-200' : ''
+                                }`}
+                              />
+                            </div>
+                          </button>
 
-                      {/* Session Check-in Proofs */}
-                      {day.sessionRecords.length > 0 ? (
-                        <div className="grid grid-cols-1 gap-2">
-                          {day.sessionRecords.map((s) =>
-                            renderSessionProofCard(s, summary.karyawanNama, day.tanggal)
+                          {/* Expandable Attendance Details */}
+                          {isExpanded && (
+                            <div className="px-4 sm:px-5 pb-4 pt-3 bg-slate-50/60 dark:bg-slate-800/25 border-t border-slate-100 dark:border-slate-800/80 space-y-3">
+                              {/* Compact Meta & Quick Actions Strip */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-700/70 text-xs">
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-600 dark:text-slate-300">
+                                  <span className="md:hidden">
+                                    <StatusBadge status={day.payrollStatus} />
+                                  </span>
+                                  <span className="tabular-nums">
+                                    Sesi:{' '}
+                                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                                      {day.sessionsCompleted}/{day.policySnapshot.jumlahSesi}
+                                    </strong>
+                                  </span>
+                                  <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span>
+                                    Sumber Hitungan:{' '}
+                                    <strong className="text-slate-900 dark:text-slate-100">
+                                      {getPayrollSourceLabel(day.payrollSource)}
+                                    </strong>
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEmployeeDrawer(summary, day.tanggal)}
+                                    className="text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-navy-900 dark:hover:text-white underline-offset-2 hover:underline whitespace-nowrap"
+                                  >
+                                    Lihat 1 Bulan
+                                  </button>
+                                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                    |
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openOverrideModal({
+                                        karyawanId: summary.karyawanId,
+                                        karyawanNama: summary.karyawanNama,
+                                        nik: summary.nik,
+                                        day,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                                  >
+                                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                                    Koreksi Override
+                                  </button>
+                                </div>
+                              </div>
+
+                              {renderDayContextBanners(day)}
+
+                              {/* Session Check-in Proofs */}
+                              {day.sessionRecords.length > 0 ? (
+                                <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                                  {day.sessionRecords.map((s) =>
+                                    renderSessionProofCard(s, summary.karyawanNama, day.tanggal)
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 italic py-1">
+                                  Tidak ada log absensi sesi pada tanggal ini ({day.dayLabel}).
+                                </p>
+                              )}
+                            </div>
                           )}
                         </div>
-                      ) : (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
-                          Tidak ada log absensi sesi pada tanggal ini ({day.dayLabel}).
-                        </p>
-                      )}
-                    </div>
-                  ))
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>
@@ -1866,7 +2068,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
                     {renderDayContextBanners(day)}
 
                     {day.sessionRecords.length > 0 && (
-                      <div className="grid grid-cols-1 gap-2 pt-1">
+                      <div className="divide-y divide-slate-200/80 dark:divide-slate-700/70 pt-1">
                         {day.sessionRecords.map((s) =>
                           renderSessionProofCard(s, inspectSummary.karyawanNama, day.tanggal)
                         )}

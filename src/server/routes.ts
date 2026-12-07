@@ -5254,16 +5254,29 @@ export function registerApiRoutes(app: Express) {
       typeof req.query.bulan === 'string' && /^\d{4}-\d{2}$/.test(req.query.bulan)
         ? req.query.bulan
         : getWibDateString().slice(0, 7);
+    const wilayahRaw = typeof req.query.wilayahId === 'string' ? req.query.wilayahId.trim() : '';
     const kantorId = req.query.kantorId ? Number(req.query.kantorId) : undefined;
     const bidangId = req.query.bidangId ? Number(req.query.bidangId) : undefined;
 
-    let sql = `SELECT k.id FROM karyawan k WHERE k.aktif = 1 AND COALESCE(k.is_system_archive, 0) = 0 AND ${KARYAWAN_ONLY_SQL}`;
+    let sql = `SELECT k.id
+               FROM karyawan k
+               JOIN kantor kt ON k.kantor_id = kt.id
+               WHERE k.aktif = 1 AND COALESCE(k.is_system_archive, 0) = 0 AND ${KARYAWAN_ONLY_SQL}`;
     const params: number[] = [];
-    if (kantorId) {
+    if (wilayahRaw === 'UNASSIGNED') {
+      sql += ` AND COALESCE(k.wilayah_penempatan_id, kt.wilayah_id) IS NULL`;
+    } else if (wilayahRaw) {
+      const parsedWilayahId = Number(wilayahRaw);
+      if (Number.isInteger(parsedWilayahId) && parsedWilayahId > 0) {
+        sql += ` AND COALESCE(k.wilayah_penempatan_id, kt.wilayah_id) = ?`;
+        params.push(parsedWilayahId);
+      }
+    }
+    if (kantorId && Number.isInteger(kantorId) && kantorId > 0) {
       sql += ` AND k.kantor_id = ?`;
       params.push(kantorId);
     }
-    if (bidangId) {
+    if (bidangId && Number.isInteger(bidangId) && bidangId > 0) {
       sql += ` AND k.bidang_id = ?`;
       params.push(bidangId);
     }

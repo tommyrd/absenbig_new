@@ -529,6 +529,8 @@ export interface MonthlySummary {
   nik: string;
   bidangNama: string;
   kantorNama: string;
+  wilayahId?: number | null;
+  wilayahNama?: string | null;
   hariMasuk: number;
   tidakHadir: number;
   rincian: {

@@ -579,13 +579,20 @@ export function computeMonthlySummary(
 ): MonthlySummary | null {
   const karyawan = db
     .prepare(
-      `SELECT k.*, kt.nama as kantor_nama, b.nama as bidang_nama
+      `SELECT k.*,
+              kt.nama as kantor_nama,
+              b.nama as bidang_nama,
+              COALESCE(k.wilayah_penempatan_id, kt.wilayah_id) as resolved_wilayah_id,
+              w.nama as resolved_wilayah_nama
        FROM karyawan k
        JOIN kantor kt ON k.kantor_id = kt.id
        JOIN bidang_kerja b ON k.bidang_id = b.id
+       LEFT JOIN wilayah_operasional w ON w.id = COALESCE(k.wilayah_penempatan_id, kt.wilayah_id)
        WHERE k.id = ? AND COALESCE(k.is_system_archive, 0) = 0`
     )
-    .get(karyawanId) as Karyawan | undefined;
+    .get(karyawanId) as
+    | (Karyawan & { resolved_wilayah_id?: number | null; resolved_wilayah_nama?: string | null })
+    | undefined;
 
   if (!karyawan) return null;
 
@@ -654,6 +661,8 @@ export function computeMonthlySummary(
     nik: karyawan.nik,
     bidangNama: karyawan.bidang_nama || '',
     kantorNama: karyawan.kantor_nama || '',
+    wilayahId: karyawan.resolved_wilayah_id ?? null,
+    wilayahNama: karyawan.resolved_wilayah_nama ?? null,
     hariMasuk,
     tidakHadir,
     rincian: {
