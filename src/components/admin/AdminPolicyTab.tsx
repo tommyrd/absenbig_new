@@ -704,12 +704,13 @@ export function AdminPolicyTab() {
                       const val = e.target.value;
                       setForm({
                         ...form,
-                        toleransi_terlambat_menit: val === '' ? ('0' as unknown as number) : Number(val),
+                        toleransi_terlambat_menit: val === '' ? ('' as unknown as number) : Number(val),
                       });
                     }}
                     onBlur={() => {
                       if (
                         form.toleransi_terlambat_menit === null ||
+                        String(form.toleransi_terlambat_menit) === '' ||
                         isNaN(Number(form.toleransi_terlambat_menit))
                       ) {
                         setForm({ ...form, toleransi_terlambat_menit: 0 });
