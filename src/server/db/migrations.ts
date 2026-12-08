@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { getWibIsoString } from '../time.ts';
+import { getWibIsoString, parseHmToMinutes } from '../time.ts';
 import { SCHEMA_SQL } from './schema.ts';
 
 export interface MigrationRecord {
@@ -644,6 +644,81 @@ const MIGRATIONS: MigrationDef[] = [
       const violations = db.prepare('PRAGMA foreign_key_check').all();
       if (violations.length > 0) {
         throw new Error('Migrasi kebijakan sesi berbasis wilayah menghasilkan pelanggaran foreign key.');
+      }
+    },
+  },
+  {
+    version: '020',
+    name: 'repair_session_lateness_against_window',
+    up(db) {
+      const tableExists = db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'absensi_sesi'`)
+        .get();
+      if (!tableExists || !hasColumn(db, 'absensi_sesi', 'policy_snapshot_json')) {
+        return;
+      }
+      const rows = db
+        .prepare(
+          `SELECT id, urutan_sesi, waktu_server, status_ketepatan, keterlambatan_menit, policy_snapshot_json
+           FROM absensi_sesi
+           WHERE status_ketepatan = 'TERLAMBAT' OR keterlambatan_menit > 0`
+        )
+        .all() as {
+          id: number;
+          urutan_sesi: number;
+          waktu_server: string;
+          status_ketepatan: string;
+          keterlambatan_menit: number;
+          policy_snapshot_json: string;
+        }[];
+
+      const updateStmt = db.prepare(
+        `UPDATE absensi_sesi
+         SET status_ketepatan = ?, keterlambatan_menit = ?
+         WHERE id = ?`
+      );
+
+      for (const row of rows) {
+        if (!row.policy_snapshot_json || typeof row.waktu_server !== 'string' || row.waktu_server.length < 16) {
+          continue;
+        }
+        let snap: {
+          toleransiTerlambatMenit?: number;
+          sesiList?: { urutan?: number; jam_selesai?: string }[];
+        } | null = null;
+        try {
+          snap = JSON.parse(row.policy_snapshot_json);
+        } catch {
+          continue;
+        }
+        if (!snap || !Array.isArray(snap.sesiList) || snap.sesiList.length === 0) {
+          continue;
+        }
+        const targetSesi = snap.sesiList.find((s) => Number(s?.urutan) === Number(row.urutan_sesi));
+        if (!targetSesi || typeof targetSesi.jam_selesai !== 'string' || !/^\d{2}:\d{2}$/.test(targetSesi.jam_selesai)) {
+          continue;
+        }
+        const checkInHm = row.waktu_server.slice(11, 16);
+        if (!/^\d{2}:\d{2}$/.test(checkInHm)) {
+          continue;
+        }
+
+        const endMin = parseHmToMinutes(targetSesi.jam_selesai);
+        const toleransiRaw = Number(snap.toleransiTerlambatMenit ?? 15);
+        const toleransi = Number.isFinite(toleransiRaw) ? Math.max(0, toleransiRaw) : 15;
+        const batasMin = endMin + toleransi;
+        const checkInMin = parseHmToMinutes(checkInHm);
+
+        if (checkInMin <= batasMin) {
+          if (row.status_ketepatan !== 'TEPAT_WAKTU' || row.keterlambatan_menit !== 0) {
+            updateStmt.run('TEPAT_WAKTU', 0, row.id);
+          }
+        } else {
+          const correctLate = Math.max(1, checkInMin - batasMin);
+          if (row.status_ketepatan !== 'TERLAMBAT' || row.keterlambatan_menit !== correctLate) {
+            updateStmt.run('TERLAMBAT', correctLate, row.id);
+          }
+        }
       }
     },
   },

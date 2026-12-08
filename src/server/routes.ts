@@ -1612,22 +1612,16 @@ export function registerApiRoutes(app: Express) {
     const jarakMeter = locationEval.jarakKantorMeter;
     const dalamGeofence = locationEval.dalamGeofence ? 1 : 0;
 
-    const startMin = parseHmToMinutes(targetSesiConfig.jam_mulai);
-    const toleransiMenit = day.policySnapshot.toleransiTerlambatMenit ?? 15;
-    const batasTepatWaktuMin = startMin + toleransiMenit;
+    const toleransiMenit = Math.max(0, day.policySnapshot.toleransiTerlambatMenit ?? 15);
+    const batasTepatWaktuMin = endMin + toleransiMenit;
 
     const isHolidayEmergencySession =
       day.holidayEmergencyRequest?.status === 'PENDING' ||
       Boolean(day.kerjaKhususInfo && day.holidayEmergencyRequest?.status === 'APPROVED');
 
-    // Lateness only applies to Session 1 when jam_mulai is not '00:00'.
-    // Subsequent sessions (Sesi 2, 3, 4) and all-day sessions (jam_mulai == '00:00')
-    // are progress/checkout or all-day sessions where checking in within the open window is always TEPAT_WAKTU.
-    const isLate =
-      expectedNext === 1 &&
-      targetSesiConfig.jam_mulai !== '00:00' &&
-      !isHolidayEmergencySession &&
-      nowMin > batasTepatWaktuMin;
+    // Checking in anywhere within the configured jam_mulai..jam_selesai window is always TEPAT_WAKTU.
+    // Lateness is evaluated against jam_selesai + toleransiTerlambatMenit when checking in past the session end via Admin override.
+    const isLate = !isHolidayEmergencySession && nowMin > batasTepatWaktuMin;
     const keterlambatanMenit = isLate ? Math.max(1, nowMin - batasTepatWaktuMin) : 0;
 
     // Store a display-only address snapshot resolved by the server from the

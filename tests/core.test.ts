@@ -117,6 +117,7 @@ test('Migration detaches legacy Superadmin from employees and archives its old p
       '017_employee_offboarding_columns',
       '018_operational_regions_and_employee_placement',
       '019_regional_attendance_policies',
+      '020_repair_session_lateness_against_window',
     ]);
 
     const ownerAccount = db.prepare(

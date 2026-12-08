@@ -19,6 +19,7 @@ process.env.AUTH_SECRET = 'bignet_test_secret_key_for_placement_location_suite_6
 process.env.TZ = 'Asia/Jakarta';
 
 const { closeDb, getDb } = await import('../src/server/db.ts');
+const { runMigrations } = await import('../src/server/db/migrations.ts');
 const { seedProductionBaseline } = await import('../src/server/db/seed.ts');
 const { registerApiRoutes } = await import('../src/server/routes.ts');
 const {
@@ -28,7 +29,7 @@ const {
   passwordLimiter,
   registerLimiter,
 } = await import('../src/server/security.ts');
-const { getWibDateString } = await import('../src/server/time.ts');
+const { getWibDateString, getWibMinutesNow } = await import('../src/server/time.ts');
 const {
   isPointInRegionGeoJson,
   validateRegionPolygonGeoJson,
@@ -1189,6 +1190,279 @@ test('14. Check-in anywhere within configured jam_mulai..jam_selesai window is a
   assert.equal(res.status, 201);
   assert.equal(res.data.statusKetepatan, 'TEPAT_WAKTU');
   assert.equal(res.data.keterlambatanMenit, 0);
+});
+
+test('15. Bounded Session 1 schedule past jam_mulai + toleransi but within jam_mulai..jam_selesai is TEPAT_WAKTU in API and Beranda feed', async () => {
+  const db = getDb();
+  const empRow = db
+    .prepare(
+      `SELECT k.id FROM pengguna p JOIN karyawan k ON k.id = p.karyawan_id WHERE p.username = 'emp_relocate'`
+    )
+    .get() as { id: number } | undefined;
+  assert.ok(empRow);
+
+  // Clean today's session so REL001 can check in again under a bounded Sesi 1 policy
+  const today = getWibDateString();
+  db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal = ?`).run(empRow.id, today);
+
+  const nowMin = getWibMinutesNow();
+  const formatHm = (m: number) =>
+    `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+  // Construct an active bounded window around nowMin where nowMin >= jam_mulai + 60 (> jam_mulai + 15 toleransi)
+  // yet still inside [jam_mulai, jam_selesai], unless running in the first 65 minutes of the day.
+  const startMin = nowMin >= 65 ? nowMin - 61 : 0;
+  const endMin = Math.min(23 * 60 + 59, nowMin + 14);
+  const startHm = formatHm(startMin);
+  const endHm = formatHm(endMin);
+
+  const polRes = await apiJson<{ id: number }>('/api/v1/policies', {
+    method: 'POST',
+    token: superToken,
+    body: {
+      level: 'KARYAWAN',
+      karyawan_id: empRow.id,
+      nama: 'Uji Sesi 1 Rentang Terbatas',
+      jumlah_sesi: 1,
+      min_sesi_hadir: 1,
+      toleransi_terlambat_menit: 15,
+      aturan_lokasi: 'SESI_PERTAMA_KANTOR',
+      wajib_foto_semua_sesi: 1,
+      wajib_aktivitas_sesi_lanjut: 0,
+      libur_dihitung_masuk: 1,
+      off_pengganti_dihitung_masuk: 1,
+      izin_dihitung_masuk: 0,
+      sakit_dihitung_masuk: 1,
+      cuti_dihitung_masuk: 1,
+      berlaku_mulai: today,
+      aktif: 1,
+      sesi: [
+        {
+          urutan: 1,
+          nama: 'MASUK KANTOR',
+          jam_mulai: startHm,
+          jam_selesai: endHm,
+          wajib_foto: 1,
+          wajib_aktivitas: 0,
+          aktif: 1,
+        },
+      ],
+    },
+  });
+  assert.equal(polRes.status, 201);
+
+  const empToken = await loginAs('emp_relocate', 'EmpPassword!123');
+  resetLimiters();
+  const checkinRes = await apiJson<{
+    ok: boolean;
+    sessionId: number;
+    statusKetepatan: string;
+    keterlambatanMenit: number;
+  }>('/api/v1/attendance/session', {
+    method: 'POST',
+    token: empToken,
+    body: {
+      urutanSesi: 1,
+      lat: COORD_SINTANG_POINT.lat,
+      lng: COORD_SINTANG_POINT.lng,
+      accuracyMeter: 12,
+      fotoBase64: SAMPLE_PNG_BASE64,
+      fotoSource: 'BROWSER_CAMERA',
+    },
+  });
+  assert.equal(checkinRes.status, 201);
+  assert.equal(checkinRes.data.statusKetepatan, 'TEPAT_WAKTU');
+  assert.equal(checkinRes.data.keterlambatanMenit, 0);
+
+  const feedRes = await apiJson<{
+    posts: { id: number; statusKetepatan: string; keterlambatanMenit: number }[];
+  }>('/api/v1/feed/today', { token: empToken });
+  assert.equal(feedRes.status, 200);
+  const myPost = feedRes.data.posts.find((p) => p.id === checkinRes.data.sessionId);
+  assert.ok(myPost);
+  assert.equal(myPost.statusKetepatan, 'TEPAT_WAKTU');
+  assert.equal(myPost.keterlambatanMenit, 0);
+
+  // Verify admin-override lateness uses endMin + toleransi when check-in occurs past jam_selesai
+  if (nowMin >= 40) {
+    db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal = ?`).run(empRow.id, today);
+    const expiredEndHm = formatHm(nowMin - 25); // 25m past jam_selesai; toleransi 15m -> 10m late
+    const expiredStartHm = formatHm(Math.max(0, nowMin - 90));
+    const updRes = await apiJson(`/api/v1/policies/${polRes.data.id}`, {
+      method: 'PUT',
+      token: superToken,
+      body: {
+        nama: 'Uji Sesi 1 Lewat Batas Toleransi',
+        jumlah_sesi: 1,
+        min_sesi_hadir: 1,
+        toleransi_terlambat_menit: 15,
+        aturan_lokasi: 'SESI_PERTAMA_KANTOR',
+        wajib_foto_semua_sesi: 1,
+        wajib_aktivitas_sesi_lanjut: 0,
+        libur_dihitung_masuk: 1,
+        off_pengganti_dihitung_masuk: 1,
+        izin_dihitung_masuk: 0,
+        sakit_dihitung_masuk: 1,
+        cuti_dihitung_masuk: 1,
+        berlaku_mulai: today,
+        aktif: 1,
+        sesi: [
+          {
+            urutan: 1,
+            nama: 'MASUK KANTOR',
+            jam_mulai: expiredStartHm,
+            jam_selesai: expiredEndHm,
+            wajib_foto: 1,
+            wajib_aktivitas: 0,
+            aktif: 1,
+          },
+        ],
+      },
+    });
+    assert.equal(updRes.status, 200);
+
+    const grantRes = await apiJson('/api/v1/admin/attendance/override-checkins', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        karyawanId: empRow.id,
+        alasan: 'Izin check-in terlambat untuk uji batas toleransi selesai sesi',
+        durasiMenit: 15,
+      },
+    });
+    assert.equal(grantRes.status, 201);
+
+    resetLimiters();
+    const overrideCheckin = await apiJson<{
+      ok: boolean;
+      statusKetepatan: string;
+      keterlambatanMenit: number;
+    }>('/api/v1/attendance/session', {
+      method: 'POST',
+      token: empToken,
+      body: {
+        urutanSesi: 1,
+        lat: COORD_SINTANG_POINT.lat,
+        lng: COORD_SINTANG_POINT.lng,
+        accuracyMeter: 12,
+        fotoBase64: SAMPLE_PNG_BASE64,
+        fotoSource: 'BROWSER_CAMERA',
+      },
+    });
+    assert.equal(overrideCheckin.status, 201);
+    assert.equal(overrideCheckin.data.statusKetepatan, 'TERLAMBAT');
+    assert.ok(
+      overrideCheckin.data.keterlambatanMenit >= 10 && overrideCheckin.data.keterlambatanMenit <= 11,
+      `Expected ~10 late mins past jam_selesai + 15m toleransi, got ${overrideCheckin.data.keterlambatanMenit}`
+    );
+  }
+});
+
+test('16. Migration 020 repairs historical absensi_sesi rows wrongly marked TERLAMBAT inside jam_selesai + toleransi', () => {
+  const db = getDb();
+  const empRow = db
+    .prepare(
+      `SELECT k.id FROM pengguna p JOIN karyawan k ON k.id = p.karyawan_id WHERE p.username = 'emp_relocate'`
+    )
+    .get() as { id: number } | undefined;
+  assert.ok(empRow);
+
+  const insertRow = db.prepare(`
+    INSERT INTO absensi_sesi (
+      karyawan_id, tanggal, urutan_sesi, nama_sesi, waktu_server,
+      status_ketepatan, keterlambatan_menit, lat, lng, accuracy_meter,
+      jarak_kantor_meter, dalam_geofence, ip_address, user_agent,
+      tipe_aktivitas, deskripsi_aktivitas, policy_snapshot_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 10, 5, 1, '127.0.0.1', 'test', ?, 'test', ?, ?)
+  `);
+
+  // Case A: Sesi 1 08:00-09:15, toleransi 15, checked in at 09:01 -> wrongly TERLAMBAT 46m
+  const snap1 = JSON.stringify({
+    toleransiTerlambatMenit: 15,
+    sesiList: [{ urutan: 1, nama: 'MASUK KANTOR', jam_mulai: '08:00', jam_selesai: '09:15' }],
+  });
+  const idA = Number(
+    insertRow.run(
+      empRow.id,
+      '2026-12-01',
+      1,
+      'MASUK KANTOR',
+      '2026-12-01T09:01:00+07:00',
+      'TERLAMBAT',
+      46,
+      'CHECK_IN',
+      snap1,
+      '2026-12-01T09:01:00+07:00'
+    ).lastInsertRowid
+  );
+
+  // Case B: Sesi 4 16:00-18:00, toleransi 15, checked in at 17:14 -> wrongly TERLAMBAT 59m
+  const snap4 = JSON.stringify({
+    toleransiTerlambatMenit: 15,
+    sesiList: [{ urutan: 4, nama: 'Pulang Kerja', jam_mulai: '16:00', jam_selesai: '18:00' }],
+  });
+  const idB = Number(
+    insertRow.run(
+      empRow.id,
+      '2026-12-02',
+      4,
+      'Pulang Kerja',
+      '2026-12-02T17:14:00+07:00',
+      'TERLAMBAT',
+      59,
+      'AKTIVITAS',
+      snap4,
+      '2026-12-02T17:14:00+07:00'
+    ).lastInsertRowid
+  );
+
+  // Case C: Actually late past 09:15 + 15m (09:30), checked in at 09:40 -> should adjust 85m -> 10m
+  const idC = Number(
+    insertRow.run(
+      empRow.id,
+      '2026-12-03',
+      1,
+      'MASUK KANTOR',
+      '2026-12-03T09:40:00+07:00',
+      'TERLAMBAT',
+      85,
+      'CHECK_IN',
+      snap1,
+      '2026-12-03T09:40:00+07:00'
+    ).lastInsertRowid
+  );
+
+  // Case D: Seeded demo snapshot without sesiList -> preserved untouched
+  const idD = Number(
+    insertRow.run(
+      empRow.id,
+      '2026-12-04',
+      1,
+      'Sesi 1',
+      '2026-12-04T09:32:10+07:00',
+      'TERLAMBAT',
+      17,
+      'CHECK_IN',
+      JSON.stringify({ policyName: 'Kebijakan Demo', jumlahSesi: 3 }),
+      '2026-12-04T09:32:10+07:00'
+    ).lastInsertRowid
+  );
+
+  db.prepare(`DELETE FROM schema_migrations WHERE version = '020'`).run();
+  const applied = runMigrations(db);
+  assert.ok(applied.some((m) => m.startsWith('020_')));
+
+  const fetchRow = (id: number) => {
+    const row = db
+      .prepare(`SELECT status_ketepatan, keterlambatan_menit FROM absensi_sesi WHERE id = ?`)
+      .get(id) as { status_ketepatan: string; keterlambatan_menit: number };
+    return { status_ketepatan: row.status_ketepatan, keterlambatan_menit: row.keterlambatan_menit };
+  };
+
+  assert.deepEqual(fetchRow(idA), { status_ketepatan: 'TEPAT_WAKTU', keterlambatan_menit: 0 });
+  assert.deepEqual(fetchRow(idB), { status_ketepatan: 'TEPAT_WAKTU', keterlambatan_menit: 0 });
+  assert.deepEqual(fetchRow(idC), { status_ketepatan: 'TERLAMBAT', keterlambatan_menit: 10 });
+  assert.deepEqual(fetchRow(idD), { status_ketepatan: 'TERLAMBAT', keterlambatan_menit: 17 });
 });
 
 
