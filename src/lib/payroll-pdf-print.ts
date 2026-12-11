@@ -437,13 +437,13 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
   <div class="legend-box">
     <p>
       <strong>Rumus Total Hadir (per masing-masing karyawan):</strong>
-      Hadir (Absensi Harian) + Libur Dibayar + Off Pengganti + Izin/Sakit/Cuti Dibayar ± Koreksi Override Admin.
+      Hadir (Absensi Harian) + Libur Dibayar (termasuk Hari Minggu) + Off Pengganti + Izin/Sakit/Cuti Dibayar ± Koreksi Override Admin.
     </p>
     <p>
       <strong>Keterangan:</strong>
       <strong>Total Hadir</strong> (kolom kanan) = jumlah total hari masuk masing-masing karyawan untuk dasar penggajian ·
       <strong>Hadir</strong> = hadir via absensi ·
-      <strong>Libur</strong> = libur dibayar ·
+      <strong>Libur</strong> = Hari Minggu (libur mingguan) &amp; libur dibayar ·
       <strong>Off</strong> = hak Off Pengganti ·
       <strong>I/S/C</strong> = Izin / Sakit / Cuti ·
       <strong>Ovr</strong> = koreksi override admin ·

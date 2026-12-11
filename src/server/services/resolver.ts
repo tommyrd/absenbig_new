@@ -413,10 +413,15 @@ export function resolveDayForEmployee(
     }
   } else if (holiday || calDay?.status_hari === 'HARI_LIBUR') {
     dayType = 'HARI_LIBUR';
-    dayLabel = holiday ? `Hari Libur · ${holiday.nama}` : 'Hari Libur Kantor';
+    dayLabel = holiday
+      ? `Hari Libur · ${holiday.nama}`
+      : dow === 0
+        ? 'Hari Libur Mingguan (Minggu)'
+        : 'Hari Libur Kantor';
     operationalStatus = 'HARI_LIBUR';
     mustCheckIn = false;
-    // Company holiday pays if configured; weekly Sunday off only pays if explicitly configured or is company holiday
+    // Company holiday pays if configured; weekly Sunday off (Hari Minggu) counts as masuk
+    // so e.g. 6 working days + Sunday off = 7 days masuk in payroll recap & PDF export.
     // Payroll baseline stays strictly unchanged until Admin approves a KERJA_HARI_LIBUR request.
     if (holiday) {
       if (holiday.dihitung_masuk === 1 && liburDihitungMasuk === 1) {
@@ -426,8 +431,11 @@ export function resolveDayForEmployee(
         payrollStatus = 'TIDAK_DIHITUNG_MASUK';
         payrollSource = 'LIBUR_TIDAK_DIBAYAR';
       }
+    } else if (dow === 0 && basePolicy) {
+      payrollStatus = 'DIHITUNG_MASUK';
+      payrollSource = 'LIBUR_DIBAYAR';
     } else {
-      // Weekly calendar day off (e.g. Minggu Kantor A) - never TIDAK HADIR, not counted as workday
+      // Non-Sunday weekly calendar day off - never TIDAK HADIR, not counted as workday
       payrollStatus = 'TIDAK_DIHITUNG_MASUK';
       payrollSource = 'LIBUR_TIDAK_DIBAYAR';
     }

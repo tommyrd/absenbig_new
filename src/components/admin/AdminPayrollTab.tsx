@@ -748,7 +748,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
             {r.hariMasuk} hari
           </span>
           <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-            dari {r.rincian.hariKerja} hari kerja
+            dari {r.days.length} hari kalender
           </span>
         </div>
       ),

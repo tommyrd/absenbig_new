@@ -414,12 +414,70 @@ test('Kantor A Sunday is HARI_LIBUR (not TIDAK_HADIR), Kantor B Sunday is 2 sess
   const rinaSun = resolveDayForEmployee(db, rina, sunday);
   assert.equal(rinaSun.dayType, 'HARI_LIBUR');
   assert.notEqual(rinaSun.operationalStatus, 'TIDAK_HADIR');
+  assert.equal(rinaSun.payrollStatus, 'DIHITUNG_MASUK');
+  assert.equal(rinaSun.payrollSource, 'LIBUR_DIBAYAR');
 
   // Fajar (id 5, Kantor B)
   const fajar = db.prepare('SELECT * FROM karyawan WHERE id = 5').get() as unknown as Karyawan;
   const fajarSun = resolveDayForEmployee(db, fajar, sunday);
   assert.equal(fajarSun.dayType, 'HARI_KERJA');
   assert.equal(fajarSun.policySnapshot.jumlahSesi, 2);
+});
+
+test('Weekly Sunday off counts as masuk in monthly payroll recap (6 working days + 1 Sunday = 7 hari masuk)', () => {
+  const db = getDb();
+  const rina = db.prepare('SELECT * FROM karyawan WHERE id = 3').get() as unknown as Karyawan;
+  // Use a clean historical month (2026-06: Mon Jun 1 .. Sat Jun 6 = 6 workdays, Sun Jun 7 = Sunday off)
+  // First ensure Rina's effective policy applies from 2026-01-01
+  const origPolicies = db
+    .prepare('SELECT id, berlaku_mulai FROM kebijakan_absensi')
+    .all() as { id: number; berlaku_mulai: string }[];
+
+  const testMonth = '2026-06';
+  const workDates = ['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-04', '2026-06-05', '2026-06-06'];
+  const sundayDate = '2026-06-07';
+
+  try {
+    db.prepare(`UPDATE kebijakan_absensi SET berlaku_mulai = '2026-01-01' WHERE berlaku_mulai > '2026-01-01'`).run();
+    db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal LIKE ?`).run(rina.id, `${testMonth}-%`);
+
+    const insertSesi = db.prepare(`
+      INSERT INTO absensi_sesi (
+        karyawan_id, tanggal, urutan_sesi, nama_sesi, waktu_server,
+        status_ketepatan, keterlambatan_menit, lat, lng, accuracy_meter,
+        jarak_kantor_meter, dalam_geofence, ip_address, user_agent,
+        tipe_aktivitas, deskripsi_aktivitas, policy_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, 'TEPAT_WAKTU', 0, -6.2, 106.8, 10, 5, 1, '127.0.0.1', 'test', 'CHECK_IN', 'Hadir', '{}', ?)
+    `);
+
+    for (const d of workDates) {
+      for (const s of [1, 2, 3]) {
+        insertSesi.run(rina.id, d, s, `Sesi ${s}`, `${d}T08:0${s}:00+07:00`, `${d}T08:0${s}:00+07:00`);
+      }
+    }
+
+    const weekDays = [...workDates, sundayDate].map((d) => resolveDayForEmployee(db, rina, d));
+    const weekHadirAbsensi = weekDays.filter((d) => d.operationalStatus === 'HADIR').length;
+    const weekLiburDibayar = weekDays.filter((d) => d.payrollSource === 'LIBUR_DIBAYAR').length;
+    const weekHariMasuk = weekDays.filter((d) => d.payrollStatus === 'DIHITUNG_MASUK').length;
+
+    assert.equal(weekHadirAbsensi, 6);
+    assert.equal(weekLiburDibayar, 1);
+    assert.equal(weekHariMasuk, 7);
+
+    // Also verify computeMonthlySummary includes all 4 Sundays of 2026-06 (Jun 7, 14, 21, 28)
+    const summary = computeMonthlySummary(db, rina.id, testMonth);
+    assert.ok(summary !== null);
+    assert.equal(summary.rincian.hadirAbsensi, 6);
+    assert.ok(summary.rincian.liburDihitungMasuk >= 4, `Expected >= 4 paid Sundays, got ${summary.rincian.liburDihitungMasuk}`);
+    assert.equal(summary.hariMasuk, summary.rincian.hadirAbsensi + summary.rincian.liburDihitungMasuk);
+  } finally {
+    db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal LIKE ?`).run(rina.id, `${testMonth}-%`);
+    const restoreStmt = db.prepare('UPDATE kebijakan_absensi SET berlaku_mulai = ? WHERE id = ?');
+    for (const row of origPolicies) {
+      restoreStmt.run(row.berlaku_mulai, row.id);
+    }
+  }
 });
 
 test('Workforce feed strips sensitive GPS, photo paths, and leave reasons', () => {
