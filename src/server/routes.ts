@@ -40,7 +40,11 @@ import {
   resolveDayForEmployee,
 } from './services/resolver.ts';
 import { getWibDateString, getWibIsoString, getWibTimeString, parseHmToMinutes } from './time.ts';
-import { getSessionWindowState } from '../shared/session-window.ts';
+import {
+  getSessionEffectiveEndHm,
+  getSessionEffectiveEndMinutes,
+  getSessionWindowState,
+} from '../shared/session-window.ts';
 import { validateRegionPolygonGeoJson } from '../shared/region-geometry.ts';
 import { getGeoapifyAddress, reverseGeocodeCoordinates } from './services/reverse-geocode.ts';
 import type {
@@ -1157,8 +1161,9 @@ export function registerApiRoutes(app: Express) {
       )
       .all(emp.id, today, today);
 
+    const toleransiToday = Math.max(0, resolved.policySnapshot.toleransiTerlambatMenit ?? 0);
     const serverSessionWindowStates = resolved.policySnapshot.sesiList.map((session) =>
-      getSessionWindowState(serverNowMinutes, session.jam_mulai, session.jam_selesai)
+      getSessionWindowState(serverNowMinutes, session.jam_mulai, session.jam_selesai, toleransiToday)
     );
     const nextSessionIndex = resolved.sessionsCompleted;
     const nextSession = resolved.policySnapshot.sesiList[nextSessionIndex];
@@ -1231,9 +1236,11 @@ export function registerApiRoutes(app: Express) {
       if (!day.mustCheckIn || day.sessionsCompleted >= day.policySnapshot.jumlahSesi) return [];
       const next = day.policySnapshot.sesiList[day.sessionsCompleted];
       if (!next) return [];
-      const windowState = getSessionWindowState(nowMin, next.jam_mulai, next.jam_selesai);
+      const toleransiEmp = Math.max(0, day.policySnapshot.toleransiTerlambatMenit ?? 0);
+      const windowState = getSessionWindowState(nowMin, next.jam_mulai, next.jam_selesai, toleransiEmp);
       if (windowState !== 'EXPIRED') return [];
       const activeGrant = getActiveCheckinOverride(db, employee.id, today, next.urutan, nowIso);
+      const effectiveEndMin = getSessionEffectiveEndMinutes(next.jam_selesai, toleransiEmp) ?? parseHmToMinutes(next.jam_selesai);
       return [{
         karyawanId: employee.id,
         nik: employee.nik,
@@ -1245,7 +1252,7 @@ export function registerApiRoutes(app: Express) {
         namaSesi: next.nama,
         jamMulai: next.jam_mulai,
         jamSelesai: next.jam_selesai,
-        terlambatMenit: Math.max(0, nowMin - parseHmToMinutes(next.jam_selesai)),
+        terlambatMenit: Math.max(0, nowMin - effectiveEndMin),
         activeGrant: activeGrant
           ? {
               id: activeGrant.id,
@@ -1301,7 +1308,8 @@ export function registerApiRoutes(app: Express) {
         res.status(409).json({ error: 'Konfigurasi sesi berikutnya tidak ditemukan.' });
         return;
       }
-      const windowState = getSessionWindowState(nowMin, next.jam_mulai, next.jam_selesai);
+      const toleransiEmp = Math.max(0, day.policySnapshot.toleransiTerlambatMenit ?? 0);
+      const windowState = getSessionWindowState(nowMin, next.jam_mulai, next.jam_selesai, toleransiEmp);
       if (windowState !== 'EXPIRED') {
         db.exec('ROLLBACK');
         res.status(409).json({
@@ -1520,12 +1528,14 @@ export function registerApiRoutes(app: Express) {
     }
 
     // Enforce the complete session window using server WIB time.
-    // The session is open from jam_mulai through jam_selesai (inclusive).
+    // The session stays open from jam_mulai through jam_selesai + toleransiTerlambatMenit (inclusive).
     const nowMin = parseHmToMinutes(nowTime.slice(0, 5));
+    const toleransiMenit = Math.max(0, day.policySnapshot.toleransiTerlambatMenit ?? 15);
     const sessionWindow = getSessionWindowState(
       nowMin,
       targetSesiConfig.jam_mulai,
-      targetSesiConfig.jam_selesai
+      targetSesiConfig.jam_selesai,
+      toleransiMenit
     );
     const checkinOverride = sessionWindow === 'EXPIRED'
       ? getActiveCheckinOverride(db, emp.id, today, expectedNext, nowIso)
@@ -1543,8 +1553,13 @@ export function registerApiRoutes(app: Express) {
       return;
     }
     if (sessionWindow === 'EXPIRED' && !checkinOverride) {
+      const effectiveEndHm = getSessionEffectiveEndHm(targetSesiConfig.jam_selesai, toleransiMenit);
+      const deadlineDesc =
+        toleransiMenit > 0
+          ? `${effectiveEndHm} WIB (jadwal ${targetSesiConfig.jam_selesai} + toleransi ${toleransiMenit} menit)`
+          : `${targetSesiConfig.jam_selesai} WIB`;
       res.status(400).json({
-        error: `Waktu absensi ${targetSesiConfig.nama} sudah berakhir pada pukul ${targetSesiConfig.jam_selesai} WIB. Minta Admin membuka akses check-in khusus sebelum melakukan absensi.`,
+        error: `Waktu absensi ${targetSesiConfig.nama} sudah berakhir pada pukul ${deadlineDesc}. Minta Admin membuka akses check-in khusus sebelum melakukan absensi.`,
       });
       return;
     }
@@ -1612,7 +1627,6 @@ export function registerApiRoutes(app: Express) {
     const jarakMeter = locationEval.jarakKantorMeter;
     const dalamGeofence = locationEval.dalamGeofence ? 1 : 0;
 
-    const toleransiMenit = Math.max(0, day.policySnapshot.toleransiTerlambatMenit ?? 15);
     const batasTepatWaktuMin = endMin + toleransiMenit;
 
     const isHolidayEmergencySession =

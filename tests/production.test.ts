@@ -849,7 +849,7 @@ test('6. SVG logo/favicon XSS sanitization, attendance camera-only, jam_mulai ga
         nama: 'Kebijakan Uji Sesi Kedaluwarsa',
         jumlah_sesi: 2,
         min_sesi_hadir: 1,
-        toleransi_terlambat_menit: 15,
+        toleransi_terlambat_menit: 0,
         wajib_foto_semua_sesi: 1,
         wajib_aktivitas_sesi_lanjut: 1,
         sesi: [
@@ -1063,7 +1063,7 @@ test('6. SVG logo/favicon XSS sanitization, attendance camera-only, jam_mulai ga
         nama: 'Kebijakan Uji Override Check-in',
         jumlah_sesi: 3,
         min_sesi_hadir: 1,
-        toleransi_terlambat_menit: 15,
+        toleransi_terlambat_menit: 0,
         aturan_lokasi: 'SESI_PERTAMA_KANTOR',
         wajib_foto_semua_sesi: 1,
         wajib_aktivitas_sesi_lanjut: 1,
@@ -1123,7 +1123,10 @@ test('6. SVG logo/favicon XSS sanitization, attendance camera-only, jam_mulai ga
       day: {
         sessionsCompleted: number;
         checkinOverride: { active: boolean; id: number } | null;
-        policySnapshot: { sesiList: { jam_mulai: string; jam_selesai: string }[] };
+        policySnapshot: {
+          toleransiTerlambatMenit: number;
+          sesiList: { jam_mulai: string; jam_selesai: string }[];
+        };
       };
     }>('/api/v1/attendance/today', { token: karyawanToken });
     assert.equal(todayWithGrant.status, 200);
@@ -1137,7 +1140,12 @@ test('6. SVG logo/favicon XSS sanitization, attendance camera-only, jam_mulai ga
     const [serverHours, serverMinutes] = todayWithGrant.data.serverTime.split(':').map(Number);
     const serverMinuteOfDay = serverHours * 60 + serverMinutes;
     const expectedWindowStates = todayWithGrant.data.day.policySnapshot.sesiList.map((session) =>
-      getSessionWindowState(serverMinuteOfDay, session.jam_mulai, session.jam_selesai)
+      getSessionWindowState(
+        serverMinuteOfDay,
+        session.jam_mulai,
+        session.jam_selesai,
+        todayWithGrant.data.day.policySnapshot.toleransiTerlambatMenit
+      )
     );
     assert.deepEqual(todayWithGrant.data.serverSessionWindowStates, expectedWindowStates);
     assert.equal(

@@ -1,4 +1,8 @@
-import { getSessionWindowState } from '../shared/session-window';
+import {
+  getSessionEffectiveEndHm,
+  getSessionWindowState,
+  normalizeToleranceMinutes,
+} from '../shared/session-window';
 import type { ResolvedDay } from '../shared/types';
 
 const REMINDER_ENABLED_KEY = 'bignet_session_reminder_enabled_v1';
@@ -127,10 +131,13 @@ export function checkAndDispatchSessionReminder(
   if (nowSec === null || endSec === null) return;
 
   const nowMin = Math.floor(nowSec / 60);
-  const state = getSessionWindowState(nowMin, nextSesi.jam_mulai, nextSesi.jam_selesai);
+  const toleransiMenit = normalizeToleranceMinutes(day.policySnapshot.toleransiTerlambatMenit);
+  const state = getSessionWindowState(nowMin, nextSesi.jam_mulai, nextSesi.jam_selesai, toleransiMenit);
   if (state !== 'OPEN') return;
 
-  const remainingSec = endSec - nowSec;
+  const effectiveEndSec = Math.min(23 * 3600 + 59 * 60 + 59, endSec + toleransiMenit * 60);
+  const effectiveEndHm = getSessionEffectiveEndHm(nextSesi.jam_selesai, toleransiMenit);
+  const remainingSec = effectiveEndSec - nowSec;
   if (remainingSec > 0 && remainingSec <= 15 * 60) {
     const minsLeft = Math.max(1, Math.ceil(remainingSec / 60));
     const key = `${day.tanggal}:s${nextSesi.urutan}:closing`;
@@ -138,7 +145,7 @@ export function checkAndDispatchSessionReminder(
       markAsSent(key);
       void showBrowserNotification(
         `${appName} · Sesi ${nextSesi.urutan} Segera Ditutup`,
-        `${nextSesi.nama} tersisa ±${minsLeft} menit (ditutup pukul ${nextSesi.jam_selesai} WIB). Segera lakukan absensi.`,
+        `${nextSesi.nama} tersisa ±${minsLeft} menit (ditutup pukul ${effectiveEndHm} WIB). Segera lakukan absensi.`,
         key
       );
     }
@@ -150,7 +157,7 @@ export function checkAndDispatchSessionReminder(
     markAsSent(openKey);
     void showBrowserNotification(
       `${appName} · Waktunya Absensi ${nextSesi.nama}`,
-      `Jendela ${nextSesi.nama} sudah dibuka (${nextSesi.jam_mulai}–${nextSesi.jam_selesai} WIB).`,
+      `Jendela ${nextSesi.nama} sudah dibuka (${nextSesi.jam_mulai}–${nextSesi.jam_selesai} WIB${toleransiMenit > 0 ? `, toleransi +${toleransiMenit} mnt s/d ${effectiveEndHm}` : ''}).`,
       openKey
     );
   }

@@ -398,7 +398,7 @@ export function resolveDayForEmployee(
       operationalStatus = 'HADIR';
       payrollStatus = 'DIHITUNG_MASUK';
       payrollSource = 'ABSENSI';
-    } else if (tanggal === today && !isEvaluationWindowClosed(sesiList)) {
+    } else if (tanggal === today && !isEvaluationWindowClosed(sesiList, toleransiTerlambatMenit)) {
       operationalStatus = 'BELUM_SELESAI';
       payrollStatus = 'TIDAK_DIHITUNG_MASUK';
       payrollSource = 'BELUM_SELESAI';
@@ -496,7 +496,7 @@ export function resolveDayForEmployee(
       operationalStatus = 'HADIR';
       payrollStatus = 'DIHITUNG_MASUK';
       payrollSource = 'ABSENSI';
-    } else if (tanggal === today && !isEvaluationWindowClosed(sesiList)) {
+    } else if (tanggal === today && !isEvaluationWindowClosed(sesiList, toleransiTerlambatMenit)) {
       operationalStatus = 'BELUM_SELESAI';
       payrollStatus = 'TIDAK_DIHITUNG_MASUK';
       payrollSource = 'BELUM_SELESAI';
@@ -573,11 +573,13 @@ export function resolveDayForEmployee(
   };
 }
 
-function isEvaluationWindowClosed(sesiList: SesiConfig[]): boolean {
+function isEvaluationWindowClosed(sesiList: SesiConfig[], toleransiMenit = 0): boolean {
   if (sesiList.length === 0) return true;
   const lastSesi = sesiList[sesiList.length - 1];
   const nowMinutes = getWibMinutesNow();
-  return nowMinutes > parseHmToMinutes(lastSesi.jam_selesai);
+  const safeTolerance = Number.isFinite(toleransiMenit) ? Math.max(0, Math.floor(toleransiMenit)) : 0;
+  const effectiveEnd = Math.min(1439, parseHmToMinutes(lastSesi.jam_selesai) + safeTolerance);
+  return nowMinutes > effectiveEnd;
 }
 
 export function computeMonthlySummary(

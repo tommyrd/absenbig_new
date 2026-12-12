@@ -36,7 +36,13 @@ import {
   MAX_GPS_ACCURACY_METERS,
   requiresOfficeGeofence,
 } from '../../shared/geofence';
-import type { SessionWindowState } from '../../shared/session-window';
+import {
+  getSessionEffectiveEndHm,
+  getSessionEffectiveEndMinutes,
+  isInSessionToleranceWindow,
+  normalizeToleranceMinutes,
+  type SessionWindowState,
+} from '../../shared/session-window';
 import {
   createServerClockSync,
   getEstimatedServerEpochMs,
@@ -618,12 +624,14 @@ export function EmployeeAbsensiPage({
     );
     const hasOverride = Boolean(hasServerWindowSnapshot && data?.day.checkinOverride?.active);
     if (!next || !hasServerWindowSnapshot || (windowState !== 'OPEN' && !hasOverride)) {
+      const tolMin = normalizeToleranceMinutes(data?.day.policySnapshot.toleransiTerlambatMenit);
+      const effEndHm = next ? getSessionEffectiveEndHm(next.jam_selesai, tolMin) : '--:--';
       const message = !next
         ? 'Tidak ada sesi absensi berikutnya.'
         : windowState === 'NOT_STARTED'
           ? `Sesi ${next.nama} baru dibuka pukul ${next.jam_mulai} WIB (waktu server ${data?.serverTime || '--:--'} WIB).`
           : windowState === 'EXPIRED'
-            ? `Sesi ${next.nama} sudah berakhir pukul ${next.jam_selesai} WIB. Hubungi Admin bila perlu izin khusus.`
+            ? `Sesi ${next.nama} sudah berakhir pukul ${effEndHm} WIB${tolMin > 0 ? ` (jadwal ${next.jam_selesai} + toleransi ${tolMin} menit)` : ''}. Hubungi Admin bila perlu izin khusus.`
             : 'Menunggu sinkronisasi waktu server. Muat ulang halaman bila perlu.';
       setCameraError(message);
       void loadToday(true);
@@ -1100,14 +1108,37 @@ export function EmployeeAbsensiPage({
     Math.round((day.sessionsCompleted / Math.max(1, day.policySnapshot.jumlahSesi)) * 100)
   );
 
-  // Live server-synced countdown for open or upcoming session
+  // Live server-synced countdown for open or upcoming session (including configured tolerance window)
+  const toleransiMenit = normalizeToleranceMinutes(day.policySnapshot.toleransiTerlambatMenit);
   const sessionStartSec = nextSesi ? parseHmToSeconds(nextSesi.jam_mulai) : null;
-  const sessionEndSec = nextSesi ? parseHmToSeconds(nextSesi.jam_selesai) : null;
+  const sessionEffectiveEndMin = nextSesi
+    ? getSessionEffectiveEndMinutes(nextSesi.jam_selesai, toleransiMenit)
+    : null;
+  const sessionEffectiveEndHm = nextSesi
+    ? getSessionEffectiveEndHm(nextSesi.jam_selesai, toleransiMenit)
+    : '';
+  const sessionEndSec =
+    sessionEffectiveEndMin !== null ? Math.min(86399, sessionEffectiveEndMin * 60 + 59) : null;
   const overrideEndSec =
     hasActiveCheckinOverride && day.checkinOverride?.berlakuSampai
       ? parseHmToSeconds(day.checkinOverride.berlakuSampai.slice(11, 19))
       : null;
   const effectiveEndSec = hasActiveCheckinOverride && overrideEndSec !== null ? overrideEndSec : sessionEndSec;
+
+  const liveWibMinutesOfDay =
+    liveWibSecondsOfDay !== null ? Math.floor(liveWibSecondsOfDay / 60) : null;
+  const isInToleranceWindow = Boolean(
+    nextSesi &&
+      nextSessionStarted &&
+      !hasActiveCheckinOverride &&
+      liveWibMinutesOfDay !== null &&
+      isInSessionToleranceWindow(
+        liveWibMinutesOfDay,
+        nextSesi.jam_mulai,
+        nextSesi.jam_selesai,
+        toleransiMenit
+      )
+  );
 
   const secondsUntilOpen =
     liveWibSecondsOfDay !== null && sessionStartSec !== null && nextWindowState === 'NOT_STARTED'
@@ -1602,8 +1633,19 @@ export function EmployeeAbsensiPage({
                           Sesi {nextSesi.urutan} dari {day.policySnapshot.jumlahSesi}
                         </span>
                         {nextSessionStarted ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                            · {hasActiveCheckinOverride ? 'Izin Admin Aktif' : 'Dibuka'}
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                              isInToleranceWindow
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            ·{' '}
+                            {hasActiveCheckinOverride
+                              ? 'Izin Admin Aktif'
+                              : isInToleranceWindow
+                                ? `Masa Toleransi (+${toleransiMenit}m)`
+                                : 'Dibuka'}
                           </span>
                         ) : nextSessionExpired ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400">
@@ -1623,6 +1665,11 @@ export function EmployeeAbsensiPage({
                       <p className="font-mono text-xs font-bold tabular-nums text-slate-800 dark:text-slate-100">
                         {nextSesi.jam_mulai}–{nextSesi.jam_selesai}
                       </p>
+                      {toleransiMenit > 0 && (
+                        <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Toleransi s/d {sessionEffectiveEndHm} WIB
+                        </p>
+                      )}
                       {secondsUntilClose !== null ? (
                         <p
                           className={`mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-md ${
@@ -1655,15 +1702,31 @@ export function EmployeeAbsensiPage({
                     </div>
                   )}
 
+                  {!hasActiveCheckinOverride && isInToleranceWindow && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-start gap-2.5 text-xs">
+                      <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold text-amber-950 dark:text-amber-100">
+                          Masa Toleransi Aktif hingga {sessionEffectiveEndHm} WIB (+{toleransiMenit} menit)
+                        </p>
+                        <p className="text-amber-800 dark:text-amber-200 mt-0.5">
+                          Jadwal utama sesi berakhir pukul {nextSesi.jam_selesai} WIB. Anda masih dapat absen dalam rentang toleransi hingga {sessionEffectiveEndHm} WIB.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {!hasActiveCheckinOverride && nextSessionExpired && (
                     <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex items-start gap-2.5 text-xs">
                       <Lock className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                       <div>
                         <p className="font-bold text-red-950 dark:text-red-100">
-                          Waktu sesi berakhir pukul {nextSesi.jam_selesai} WIB
+                          Waktu sesi berakhir pukul {sessionEffectiveEndHm} WIB
                         </p>
                         <p className="text-red-800 dark:text-red-200 mt-0.5">
-                          Hubungi Admin bila membutuhkan akses check-in khusus.
+                          {toleransiMenit > 0
+                            ? `Jadwal sesi (${nextSesi.jam_selesai} WIB) + toleransi ${toleransiMenit} menit telah berakhir. Hubungi Admin bila membutuhkan akses check-in khusus.`
+                            : 'Hubungi Admin bila membutuhkan akses check-in khusus.'}
                         </p>
                       </div>
                     </div>
@@ -2443,7 +2506,7 @@ export function EmployeeAbsensiPage({
                           ? 'Mengirim Absensi...'
                           : !nextSessionStarted
                             ? nextSessionExpired
-                              ? `Sesi Berakhir (${nextSesi.jam_selesai} WIB)`
+                              ? `Sesi Berakhir (${sessionEffectiveEndHm} WIB)`
                               : `Terkunci hingga ${nextSesi.jam_mulai} WIB`
                             : !step1Done
                               ? 'Deteksi Lokasi Terlebih Dahulu'
@@ -2479,6 +2542,16 @@ export function EmployeeAbsensiPage({
                   : 'INVALID';
                 const sesiExpired = sesiWindowState === 'EXPIRED';
                 const sesiStarted = sesiWindowState === 'OPEN';
+                const sesiEffectiveEndHm = getSessionEffectiveEndHm(sesi.jam_selesai, toleransiMenit);
+                const sesiInTolerance =
+                  sesiStarted &&
+                  liveWibMinutesOfDay !== null &&
+                  isInSessionToleranceWindow(
+                    liveWibMinutesOfDay,
+                    sesi.jam_mulai,
+                    sesi.jam_selesai,
+                    toleransiMenit
+                  );
 
                 return (
                   <div
@@ -2500,6 +2573,7 @@ export function EmployeeAbsensiPage({
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
                           {sesi.jam_mulai} – {sesi.jam_selesai} WIB
+                          {toleransiMenit > 0 ? ` (+${toleransiMenit}m s/d ${sesiEffectiveEndHm})` : ''}
                         </p>
                       </div>
                       {record ? (
@@ -2510,6 +2584,10 @@ export function EmployeeAbsensiPage({
                       ) : isNext && hasActiveCheckinOverride ? (
                         <span className="text-[11px] font-bold text-brand-600 dark:text-brand-400 shrink-0">
                           Izin Admin
+                        </span>
+                      ) : isNext && sesiInTolerance ? (
+                        <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 shrink-0">
+                          Toleransi
                         </span>
                       ) : isNext && sesiStarted ? (
                         <span className="text-[11px] font-bold text-brand-600 dark:text-brand-400 shrink-0">

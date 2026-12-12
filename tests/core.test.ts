@@ -20,7 +20,11 @@ import {
 import { getWibDateString } from '../src/server/time.ts';
 import type { AttendanceFeedPost, Karyawan, Role } from '../src/shared/types.ts';
 import { isGpsAccuracyAcceptable, isWithinVerifiedGeofence, MAX_GPS_ACCURACY_METERS, requiresOfficeGeofence } from '../src/shared/geofence.ts';
-import { getSessionWindowState } from '../src/shared/session-window.ts';
+import {
+  getSessionEffectiveEndHm,
+  getSessionWindowState,
+  isInSessionToleranceWindow,
+} from '../src/shared/session-window.ts';
 import { createServerClockSync, getEstimatedServerEpochMs } from '../src/shared/server-clock.ts';
 import { shouldOpenAttendanceOnEntry } from '../src/shared/employee-entry.ts';
 import { getHistoryCalendarStatus } from '../src/shared/history-calendar.ts';
@@ -187,6 +191,17 @@ test('Session attendance is allowed only inside the configured inclusive time wi
   assert.equal(getSessionWindowState(9 * 60 + 30, '09:00', '09:30'), 'OPEN');
   assert.equal(getSessionWindowState(9 * 60 + 31, '09:00', '09:30'), 'EXPIRED');
   assert.equal(getSessionWindowState(9 * 60, '09:30', '09:00'), 'INVALID');
+
+  // Configured tolerance minutes extend the open check-in window past jam_selesai
+  assert.equal(getSessionWindowState(8 * 60 + 55, '08:00', '08:55', 15), 'OPEN');
+  assert.equal(getSessionWindowState(8 * 60 + 58, '08:00', '08:55', 15), 'OPEN');
+  assert.equal(getSessionWindowState(9 * 60 + 10, '08:00', '08:55', 15), 'OPEN');
+  assert.equal(getSessionWindowState(9 * 60 + 11, '08:00', '08:55', 15), 'EXPIRED');
+  assert.equal(getSessionEffectiveEndHm('08:55', 15), '09:10');
+  assert.equal(isInSessionToleranceWindow(8 * 60 + 55, '08:00', '08:55', 15), false);
+  assert.equal(isInSessionToleranceWindow(8 * 60 + 58, '08:00', '08:55', 15), true);
+  assert.equal(isInSessionToleranceWindow(9 * 60 + 10, '08:00', '08:55', 15), true);
+  assert.equal(isInSessionToleranceWindow(9 * 60 + 11, '08:00', '08:55', 15), false);
 });
 
 test('Attendance gate uses monotonic server time after a mobile browser resumes', () => {
@@ -252,6 +267,15 @@ test('Employee lands on attendance only when the next session is currently open'
     shouldOpenAttendanceOnEntry({ ...day, checkinOverride: { active: false } }, '09:31:00'),
     false
   );
+
+  // Configured tolerance minutes also keep attendance open past jam_selesai.
+  const withTolerance = {
+    ...day,
+    policySnapshot: { ...day.policySnapshot, toleransiTerlambatMenit: 15 },
+  };
+  assert.equal(shouldOpenAttendanceOnEntry(withTolerance, '09:38:00'), true);
+  assert.equal(shouldOpenAttendanceOnEntry(withTolerance, '09:45:00'), true);
+  assert.equal(shouldOpenAttendanceOnEntry(withTolerance, '09:46:00'), false);
 });
 
 test('History calendar reflects attendance status and final Admin Override', () => {

@@ -1465,5 +1465,151 @@ test('16. Migration 020 repairs historical absensi_sesi rows wrongly marked TERL
   assert.deepEqual(fetchRow(idD), { status_ketepatan: 'TERLAMBAT', keterlambatan_menit: 17 });
 });
 
+test('17. Check-in after jam_selesai but within toleransi_terlambat_menit is OPEN and succeeds, while after jam_selesai + toleransi is EXPIRED', async () => {
+  const db = getDb();
+  const empRow = db
+    .prepare(
+      `SELECT k.id FROM pengguna p JOIN karyawan k ON k.id = p.karyawan_id WHERE p.username = 'emp_relocate'`
+    )
+    .get() as { id: number } | undefined;
+  assert.ok(empRow);
+
+  const nowMin = getWibMinutesNow();
+  if (nowMin < 30) return; // Skip only during 00:00-00:29 WIB when subtracting 25m crosses midnight
+
+  const today = getWibDateString();
+  const formatHm = (m: number) =>
+    `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+  db.prepare(`DELETE FROM override_akses_absensi WHERE karyawan_id = ? AND tanggal = ?`).run(empRow.id, today);
+  db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal = ?`).run(empRow.id, today);
+
+  // Set jam_selesai to 3 minutes ago with 15 minutes tolerance -> still inside tolerance window (nowMin <= endMin + 15)
+  const startHm = formatHm(Math.max(0, nowMin - 60));
+  const endHmInsideTol = formatHm(nowMin - 3);
+  const polRes = await apiJson<{ id: number }>('/api/v1/policies', {
+    method: 'POST',
+    token: superToken,
+    body: {
+      level: 'KARYAWAN',
+      karyawan_id: empRow.id,
+      nama: 'Uji Toleransi Pasca Jam Selesai',
+      jumlah_sesi: 1,
+      min_sesi_hadir: 1,
+      toleransi_terlambat_menit: 15,
+      aturan_lokasi: 'SESI_PERTAMA_KANTOR',
+      wajib_foto_semua_sesi: 1,
+      wajib_aktivitas_sesi_lanjut: 0,
+      libur_dihitung_masuk: 1,
+      off_pengganti_dihitung_masuk: 1,
+      izin_dihitung_masuk: 0,
+      sakit_dihitung_masuk: 1,
+      cuti_dihitung_masuk: 1,
+      berlaku_mulai: today,
+      aktif: 1,
+      sesi: [
+        {
+          urutan: 1,
+          nama: 'MASUK KANTOR',
+          jam_mulai: startHm,
+          jam_selesai: endHmInsideTol,
+          wajib_foto: 1,
+          wajib_aktivitas: 0,
+          aktif: 1,
+        },
+      ],
+    },
+  });
+  assert.equal(polRes.status, 201);
+
+  const empToken = await loginAs('emp_relocate', 'EmpPassword!123');
+  const todayInsideTol = await apiJson<{ serverWindowState: string }>(
+    '/api/v1/attendance/today',
+    { token: empToken }
+  );
+  assert.equal(todayInsideTol.status, 200);
+  assert.equal(todayInsideTol.data.serverWindowState, 'OPEN');
+
+  resetLimiters();
+  const checkinInsideTol = await apiJson<{
+    ok: boolean;
+    statusKetepatan: string;
+    keterlambatanMenit: number;
+  }>('/api/v1/attendance/session', {
+    method: 'POST',
+    token: empToken,
+    body: {
+      urutanSesi: 1,
+      lat: COORD_SINTANG_POINT.lat,
+      lng: COORD_SINTANG_POINT.lng,
+      accuracyMeter: 12,
+      fotoBase64: SAMPLE_PNG_BASE64,
+      fotoSource: 'BROWSER_CAMERA',
+    },
+  });
+  assert.equal(checkinInsideTol.status, 201);
+  assert.equal(checkinInsideTol.data.statusKetepatan, 'TEPAT_WAKTU');
+  assert.equal(checkinInsideTol.data.keterlambatanMenit, 0);
+
+  // Now move jam_selesai to 20 minutes ago (past 15m tolerance) -> must be EXPIRED and rejected with 400
+  db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal = ?`).run(empRow.id, today);
+  const endHmPastTol = formatHm(nowMin - 20);
+  const updRes = await apiJson(`/api/v1/policies/${polRes.data.id}`, {
+    method: 'PUT',
+    token: superToken,
+    body: {
+      nama: 'Uji Lewat Toleransi',
+      jumlah_sesi: 1,
+      min_sesi_hadir: 1,
+      toleransi_terlambat_menit: 15,
+      aturan_lokasi: 'SESI_PERTAMA_KANTOR',
+      wajib_foto_semua_sesi: 1,
+      wajib_aktivitas_sesi_lanjut: 0,
+      libur_dihitung_masuk: 1,
+      off_pengganti_dihitung_masuk: 1,
+      izin_dihitung_masuk: 0,
+      sakit_dihitung_masuk: 1,
+      cuti_dihitung_masuk: 1,
+      berlaku_mulai: today,
+      aktif: 1,
+      sesi: [
+        {
+          urutan: 1,
+          nama: 'MASUK KANTOR',
+          jam_mulai: startHm,
+          jam_selesai: endHmPastTol,
+          wajib_foto: 1,
+          wajib_aktivitas: 0,
+          aktif: 1,
+        },
+      ],
+    },
+  });
+  assert.equal(updRes.status, 200);
+
+  const todayPastTol = await apiJson<{ serverWindowState: string }>(
+    '/api/v1/attendance/today',
+    { token: empToken }
+  );
+  assert.equal(todayPastTol.status, 200);
+  assert.equal(todayPastTol.data.serverWindowState, 'EXPIRED');
+
+  resetLimiters();
+  const checkinPastTol = await apiJson<{ error: string }>('/api/v1/attendance/session', {
+    method: 'POST',
+    token: empToken,
+    body: {
+      urutanSesi: 1,
+      lat: COORD_SINTANG_POINT.lat,
+      lng: COORD_SINTANG_POINT.lng,
+      accuracyMeter: 12,
+      fotoBase64: SAMPLE_PNG_BASE64,
+      fotoSource: 'BROWSER_CAMERA',
+    },
+  });
+  assert.equal(checkinPastTol.status, 400);
+  assert.match(String(checkinPastTol.data.error), /sudah berakhir/i);
+});
+
 
 

@@ -8,13 +8,15 @@ interface EmployeeEntryDay {
   policySnapshot: {
     jumlahSesi: number;
     minSesiHadir?: number;
+    toleransiTerlambatMenit?: number;
     sesiList: { jam_mulai: string; jam_selesai: string }[];
   };
 }
 
 /**
  * Open the attendance tab on first login only when the employee's next
- * incomplete session is currently inside its server-defined WIB window.
+ * incomplete session is currently inside its server-defined WIB window
+ * (including any configured tolerance minutes after jam_selesai).
  * For emergency holiday work, once the minimum 1 session is recorded,
  * session 2 (finish check-out) is optional and must not lock the employee out of Beranda.
  */
@@ -54,7 +56,8 @@ export function shouldOpenAttendanceOnEntry(
     getSessionWindowState(
       nowMinutes,
       nextSession.jam_mulai,
-      nextSession.jam_selesai
+      nextSession.jam_selesai,
+      day.policySnapshot.toleransiTerlambatMenit ?? 0
     ) === 'OPEN'
   );
 }
