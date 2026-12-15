@@ -421,7 +421,7 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
         </th>
         <th class="c th-brand" style="width:54px;">
           Tdk<br/>Hadir
-          <span class="th-sub">Alpa</span>
+          <span class="th-sub">Alpa/Izin/Dll</span>
         </th>
         <th class="r th-total" style="width:86px; padding-right:10px;">
           Total Hari<br/>Masuk
@@ -447,7 +447,7 @@ export function printOfficialPayrollReport(options: PayrollPrintOptions): void {
       <strong>Off</strong> = hak Off Pengganti ·
       <strong>I/S/C</strong> = Izin / Sakit / Cuti ·
       <strong>Ovr</strong> = koreksi override admin ·
-      <strong>Tdk Hadir</strong> = alpa / tidak hadir.
+      <strong>Tdk Hadir</strong> = tidak masuk kerja (alpa, izin, sakit, cuti, off, atau koreksi tidak masuk).
     </p>
   </div>
 

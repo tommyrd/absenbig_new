@@ -524,6 +524,94 @@ test('Monthly summary totals HARI MASUK and TIDAK HADIR consistently', () => {
   assert.equal(typeof summary.tidakHadir, 'number');
 });
 
+test('Monthly summary tidakHadir counts IZIN, SAKIT, CUTI, OFF, and alpa while excluding HARI_LIBUR and DIHITUNG_MASUK overrides', () => {
+  const db = getDb();
+  const rina = db.prepare('SELECT * FROM karyawan WHERE id = 3').get() as unknown as Karyawan;
+  const adminUser = db.prepare(`SELECT id FROM pengguna WHERE role IN ('ADMIN','SUPERADMIN') LIMIT 1`).get() as { id: number };
+  assert.ok(adminUser);
+
+  const origPolicies = db
+    .prepare('SELECT id, berlaku_mulai FROM kebijakan_absensi')
+    .all() as { id: number; berlaku_mulai: string }[];
+
+  // Use clean past month 2026-05 (31 days; Sundays: May 3, 10, 17, 24, 31 -> 5 Sundays, 26 workdays)
+  const testMonth = '2026-05';
+  const createdReqIds: number[] = [];
+  const createdOverrideIds: number[] = [];
+
+  try {
+    db.prepare(`UPDATE kebijakan_absensi SET berlaku_mulai = '2026-01-01' WHERE berlaku_mulai > '2026-01-01'`).run();
+    db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal LIKE ?`).run(rina.id, `${testMonth}-%`);
+
+    const insertReq = db.prepare(`
+      INSERT INTO pengajuan (
+        karyawan_id, jenis, tanggal_mulai, tanggal_akhir, alasan, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'Uji tidak hadir', 'APPROVED', '2026-05-01T08:00:00+07:00', '2026-05-01T08:00:00+07:00')
+    `);
+
+    // 4 leave/off days on weekdays: IZIN (May 4), SAKIT (May 5), CUTI (May 6), OFF (May 7)
+    for (const [jenis, tgl] of [
+      ['IZIN', '2026-05-04'],
+      ['SAKIT', '2026-05-05'],
+      ['CUTI', '2026-05-06'],
+      ['OFF', '2026-05-07'],
+    ] as const) {
+      const info = insertReq.run(rina.id, jenis, tgl, tgl);
+      createdReqIds.push(Number(info.lastInsertRowid));
+    }
+
+    // 1 weekday (May 8) overridden by Admin to DIHITUNG_MASUK -> must NOT count as tidakHadir
+    const ovrInfo = db
+      .prepare(`
+        INSERT INTO override_kehadiran (
+          karyawan_id, tanggal, hasil_awal, hasil_override, alasan, admin_id, aktif, created_at
+        ) VALUES (?, '2026-05-08', 'TIDAK_DIHITUNG_MASUK', 'DIHITUNG_MASUK', 'Koreksi teknis', ?, 1, '2026-05-08T18:00:00+07:00')
+      `)
+      .run(rina.id, adminUser.id);
+    createdOverrideIds.push(Number(ovrInfo.lastInsertRowid));
+
+    // Check in on May 1 and May 2 (2 workdays HADIR)
+    const insertSesi = db.prepare(`
+      INSERT INTO absensi_sesi (
+        karyawan_id, tanggal, urutan_sesi, nama_sesi, waktu_server,
+        status_ketepatan, keterlambatan_menit, lat, lng, accuracy_meter,
+        jarak_kantor_meter, dalam_geofence, ip_address, user_agent,
+        tipe_aktivitas, deskripsi_aktivitas, policy_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, 'TEPAT_WAKTU', 0, -6.2, 106.8, 10, 5, 1, '127.0.0.1', 'test', 'CHECK_IN', 'Hadir', '{}', ?)
+    `);
+    for (const d of ['2026-05-01', '2026-05-02']) {
+      for (const s of [1, 2, 3]) {
+        insertSesi.run(rina.id, d, s, `Sesi ${s}`, `${d}T08:0${s}:00+07:00`, `${d}T08:0${s}:00+07:00`);
+      }
+    }
+
+    const summary = computeMonthlySummary(db, rina.id, testMonth);
+    assert.ok(summary !== null);
+    assert.equal(summary.rincian.izin, 1);
+    assert.equal(summary.rincian.sakit, 1);
+    assert.equal(summary.rincian.cuti, 1);
+    assert.equal(summary.rincian.offBiasa, 1);
+    assert.equal(summary.rincian.hadirAbsensi, 2);
+    assert.equal(summary.rincian.overrideMasuk, 1);
+    // Out of 26 workdays in May 2026: 2 HADIR + 1 override DIHITUNG_MASUK = 3 not absent.
+    // Remaining 23 workdays (4 IZIN/SAKIT/CUTI/OFF + 19 alpa) must ALL be counted as tidakHadir!
+    // 5 Sundays (HARI_LIBUR) must NOT be counted as tidakHadir.
+    assert.equal(summary.tidakHadir, 23);
+  } finally {
+    db.prepare(`DELETE FROM absensi_sesi WHERE karyawan_id = ? AND tanggal LIKE ?`).run(rina.id, `${testMonth}-%`);
+    for (const id of createdReqIds) {
+      db.prepare(`DELETE FROM pengajuan WHERE id = ?`).run(id);
+    }
+    for (const id of createdOverrideIds) {
+      db.prepare(`DELETE FROM override_kehadiran WHERE id = ?`).run(id);
+    }
+    const restoreStmt = db.prepare('UPDATE kebijakan_absensi SET berlaku_mulai = ? WHERE id = ?');
+    for (const row of origPolicies) {
+      restoreStmt.run(row.berlaku_mulai, row.id);
+    }
+  }
+});
+
 test('Audit log is strictly append-only via SQLite triggers', () => {
   const db = getDb();
   const firstAudit = db.prepare('SELECT id FROM audit_log ORDER BY id ASC LIMIT 1').get() as { id: number };

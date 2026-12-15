@@ -197,6 +197,23 @@ function isLeaveOrOffDay(day: ResolvedDay): boolean {
   );
 }
 
+function isDayCountedAsTidakHadir(day: ResolvedDay): boolean {
+  if (day.isOverridden && day.overrideInfo) {
+    return (
+      day.overrideInfo.hasil_override === 'TIDAK_DIHITUNG_MASUK' &&
+      (day.dayType === 'HARI_KERJA' || day.dayType === 'KERJA_KHUSUS')
+    );
+  }
+  return (
+    day.operationalStatus === 'TIDAK_HADIR' ||
+    day.operationalStatus === 'IZIN' ||
+    day.operationalStatus === 'SAKIT' ||
+    day.operationalStatus === 'CUTI' ||
+    day.operationalStatus === 'OFF' ||
+    (day.operationalStatus === 'OFF_PENGGANTI' && day.payrollStatus === 'TIDAK_DIHITUNG_MASUK')
+  );
+}
+
 function formatWibTime(waktuServer: string): string {
   if (!waktuServer) return '--:--';
   const match = waktuServer.match(/(\d{2}:\d{2})/);
@@ -562,7 +579,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
         }
         bucket.entries.push({ summary, day });
         if (day.payrollStatus === 'DIHITUNG_MASUK') bucket.masukCount += 1;
-        if (day.payrollSource === 'TIDAK_HADIR') bucket.tidakHadirCount += 1;
+        if (isDayCountedAsTidakHadir(day)) bucket.tidakHadirCount += 1;
         if (day.payrollSource === 'ABSENSI') bucket.hadirAbsenCount += 1;
         if (isLeaveOrOffDay(day)) bucket.izinLiburCount += 1;
         if (day.isOverridden) bucket.overrideCount += 1;
@@ -594,7 +611,7 @@ export function AdminPayrollTab({ settings = null, printedByName }: AdminPayroll
         if (!hit) return false;
       }
       if (calendarStatusFilter === 'MASUK') return day.payrollStatus === 'DIHITUNG_MASUK';
-      if (calendarStatusFilter === 'TIDAK_HADIR') return day.payrollSource === 'TIDAK_HADIR';
+      if (calendarStatusFilter === 'TIDAK_HADIR') return isDayCountedAsTidakHadir(day);
       if (calendarStatusFilter === 'IZIN_LIBUR') return isLeaveOrOffDay(day);
       if (calendarStatusFilter === 'OVERRIDE') return day.isOverridden;
       return true;

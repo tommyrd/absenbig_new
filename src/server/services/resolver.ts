@@ -645,9 +645,16 @@ export function computeMonthlySummary(
         overrideMasuk++;
       } else {
         overrideTidakMasuk++;
-        if (day.dayType === 'HARI_KERJA') tidakHadir++;
+        if (day.dayType === 'HARI_KERJA' || day.dayType === 'KERJA_KHUSUS') tidakHadir++;
       }
-    } else if (day.operationalStatus === 'TIDAK_HADIR') {
+    } else if (
+      day.operationalStatus === 'TIDAK_HADIR' ||
+      day.operationalStatus === 'IZIN' ||
+      day.operationalStatus === 'SAKIT' ||
+      day.operationalStatus === 'CUTI' ||
+      day.operationalStatus === 'OFF' ||
+      (day.operationalStatus === 'OFF_PENGGANTI' && day.payrollStatus === 'TIDAK_DIHITUNG_MASUK')
+    ) {
       tidakHadir++;
     }
 
